@@ -201,8 +201,9 @@ export const AdminPlanos: React.FC = () => {
       await setDoc(doc(db, 'product_modules', newMod.id), newMod);
       notify.success(`Módulo ${newMod.name} guardado e sincronizado com sucesso!`);
     } catch (err: any) {
-      console.warn('Aviso ao persistir módulo:', err);
-      notify.info(`Módulo ${newMod.name} adicionado localmente.`);
+      console.error('Erro ao persistir módulo no Firebase:', err);
+      setModules(prev => prev.filter(m => m.id !== newMod.id));
+      notify.error(`Erro ao guardar módulo no Firebase: ${err?.message || 'Verifique a sua sessão de Administrador.'}`);
     }
   };
 

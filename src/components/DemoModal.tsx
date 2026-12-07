@@ -26,16 +26,17 @@ export const DemoModal: React.FC<DemoModalProps> = ({
   const [settings, setSettings] = useState<SystemCompanySettings>(getCachedSystemSettings());
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     companyName: '',
     nif: '',
     contactName: '',
     phone: '',
     email: '',
-    businessSector: 'Comércio Geral / Retalho',
+    businessSector: 'Comércio / Retalho',
     storesCount: '1 Loja',
     interestedModule: initialModule || 'Kivora Gestão Comercial & POS',
-    installationMode: 'Posto Único (Caixa Local)',
+    installationMode: 'KIVORA Standalone (1 Posto Local)',
     notes: '',
     hp_field: '', // Honeypot field for bot trapping
   });
@@ -56,6 +57,7 @@ export const DemoModal: React.FC<DemoModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
+    setSubmitError(null);
 
     // Anti-spam honeypot verification
     if (formData.hp_field) {
@@ -108,16 +110,18 @@ export const DemoModal: React.FC<DemoModalProps> = ({
           mode: 'no-cors'
         }).catch((e) => console.warn('Erro silencioso no Webhook:', e));
       }
-    } catch (err) {
-      console.warn('Erro ao gravar lead no Firebase:', err);
-    } finally {
-      setSubmitting(false);
+
       setSubmitted(true);
       try {
         triggerKivoraConfetti();
       } catch {
         // ignore
       }
+    } catch (err: any) {
+      console.error('Erro ao gravar lead no Firebase:', err);
+      setSubmitError('Não foi possível registar o pedido no servidor. Verifique a ligação à internet e tente novamente ou contacte-nos pelo WhatsApp.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -365,6 +369,11 @@ export const DemoModal: React.FC<DemoModalProps> = ({
               </div>
 
               {/* Linha 5: Mensagem */}
+              {submitError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">
+                  {submitError}
+                </div>
+              )}
               <div className="space-y-1.5">
                 <label htmlFor="demo_notes" className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                   Mensagem ou Requisitos Específicos (Opcional)

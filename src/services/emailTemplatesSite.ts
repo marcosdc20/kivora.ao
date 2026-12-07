@@ -11,9 +11,9 @@ const SUPPORT_EMAIL = 'kivora.angola@gmail.com';
 const COMMERCIAL_EMAIL = 'kivora.angola@gmail.com';
 
 /**
- * Layout Base Executivo Corporativo
+ * Layout Base Executivo Corporativo (Otimizado para Entregabilidade Anti-Spam: HTML compacto, sem texto oculto de 1px)
  */
-export const getEmailBaseLayout = (title: string, contentHtml: string, footerNote?: string): string => `
+export const getEmailBaseLayout = (title: string, contentHtml: string, footerNote?: string, isBulk = false): string => `
 <!DOCTYPE html>
 <html lang="pt">
 <head>
@@ -21,216 +21,57 @@ export const getEmailBaseLayout = (title: string, contentHtml: string, footerNot
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${title}</title>
   <style>
-    body {
-      margin: 0;
-      padding: 0;
-      background-color: #f1f5f9;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-      color: #1e293b;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-    .wrapper {
-      width: 100%;
-      table-layout: fixed;
-      background-color: #f1f5f9;
-      padding: 30px 0;
-    }
-    .main-table {
-      max-width: 600px;
-      margin: 0 auto;
-      background-color: #ffffff;
-      border-radius: 12px;
-      overflow: hidden;
-      border: 1px solid #e2e8f0;
-      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
-    }
-    .header {
-      background-color: #090e1a;
-      background: linear-gradient(135deg, #090e1a 0%, #111c30 100%);
-      padding: 32px 24px 28px 24px;
-      text-align: center;
-      border-bottom: 3px solid #2563eb;
-    }
-    .header img {
-      max-width: 140px;
-      height: auto;
-      display: inline-block;
-      margin-bottom: 12px;
-    }
-    .header-tagline {
-      margin: 0;
-      color: #94a3b8;
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.8px;
-      text-transform: uppercase;
-    }
-    .content {
-      padding: 36px 32px;
-      background-color: #ffffff;
-    }
-    .content h1 {
-      margin: 0 0 16px 0;
-      color: #0f172a;
-      font-size: 20px;
-      font-weight: 800;
-      letter-spacing: -0.3px;
-    }
-    .content p {
-      margin: 0 0 16px 0;
-      font-size: 14px;
-      color: #334155;
-      line-height: 1.6;
-    }
-    .badge {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-    .badge-primary { background-color: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
-    .badge-success { background-color: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
-    .badge-amber { background-color: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
-    .badge-dark { background-color: #f8fafc; color: #0f172a; border: 1px solid #e2e8f0; font-family: monospace; }
-    .card-box {
-      background-color: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
-      padding: 20px;
-      margin: 20px 0;
-    }
-    .card-highlight {
-      background-color: #f8fafc;
-      border: 1px solid #cbd5e1;
-      border-left: 4px solid #2563eb;
-      border-radius: 8px;
-      padding: 20px;
-      margin: 20px 0;
-    }
-    .key-display {
-      background-color: #0f172a;
-      color: #38bdf8;
-      padding: 14px 16px;
-      border-radius: 8px;
-      font-family: 'Consolas', 'Courier New', monospace;
-      font-size: 14px;
-      font-weight: 700;
-      text-align: center;
-      letter-spacing: 1.5px;
-      border: 1px solid #1e293b;
-      word-break: break-all;
-      margin: 12px 0;
-    }
-    .btn-primary {
-      display: inline-block;
-      background-color: #0f172a;
-      color: #ffffff !important;
-      text-decoration: none;
-      padding: 13px 28px;
-      border-radius: 8px;
-      font-weight: 700;
-      font-size: 13px;
-      text-align: center;
-      margin: 16px 0;
-      letter-spacing: 0.2px;
-      border: 1px solid #0f172a;
-    }
-    .btn-blue {
-      display: inline-block;
-      background-color: #2563eb;
-      color: #ffffff !important;
-      text-decoration: none;
-      padding: 13px 28px;
-      border-radius: 8px;
-      font-weight: 700;
-      font-size: 13px;
-      text-align: center;
-      margin: 16px 0;
-      letter-spacing: 0.2px;
-    }
-    .table-data {
-      width: 100%;
-      border-collapse: collapse;
-      margin: 12px 0;
-    }
-    .table-data td {
-      padding: 9px 12px;
-      border-bottom: 1px solid #e2e8f0;
-      font-size: 13px;
-      vertical-align: middle;
-    }
-    .table-data tr:last-child td {
-      border-bottom: none;
-    }
-    .table-data td.label {
-      font-weight: 600;
-      color: #64748b;
-      width: 38%;
-    }
-    .table-data td.val {
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .footer {
-      background-color: #f8fafc;
-      padding: 24px 28px;
-      text-align: center;
-      font-size: 11px;
-      color: #64748b;
-      border-top: 1px solid #e2e8f0;
-      line-height: 1.6;
-    }
-    .footer p {
-      margin: 4px 0;
-    }
-    .footer a {
-      color: #2563eb;
-      text-decoration: none;
-      font-weight: 600;
-    }
+    body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1e293b;line-height:1.6}
+    .content h1{margin:0 0 14px;color:#0f172a;font-size:19px;font-weight:700}
+    .content p{margin:0 0 14px;font-size:14px;color:#334155}
+    .badge{display:inline-block;padding:3px 9px;border-radius:6px;font-size:11px;font-weight:700;text-transform:uppercase}
+    .badge-primary{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe}
+    .badge-success{background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0}
+    .badge-amber{background:#fffbeb;color:#b45309;border:1px solid #fde68a}
+    .badge-dark{background:#f8fafc;color:#0f172a;border:1px solid #e2e8f0;font-family:monospace}
+    .card-box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:18px;margin:18px 0}
+    .card-highlight{background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #2563eb;border-radius:8px;padding:18px;margin:18px 0}
+    .key-display{background:#0f172a;color:#38bdf8;padding:12px 14px;border-radius:8px;font-family:Consolas,'Courier New',monospace;font-size:14px;font-weight:700;text-align:center;letter-spacing:1.2px;word-break:break-all;margin:10px 0}
+    .btn-primary{display:inline-block;background:#0f172a;color:#ffffff!important;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:700;font-size:13px;margin:14px 0}
+    .btn-blue{display:inline-block;background:#2563eb;color:#ffffff!important;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:700;font-size:13px;margin:14px 0}
+    .table-data{width:100%;border-collapse:collapse;margin:10px 0}
+    .table-data td{padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:13px;vertical-align:middle}
+    .table-data tr:last-child td{border-bottom:none}
+    .table-data td.label{font-weight:600;color:#64748b;width:38%}
+    .table-data td.val{font-weight:700;color:#0f172a}
   </style>
 </head>
-<body>
-  <!-- PREHEADER (Preview limpo para clientes de e-mail / Anti-Spam) -->
-  <div style="display: none; max-height: 0px; overflow: hidden; mso-hide: all; font-size: 1px; line-height: 1px; color: #f1f5f9; opacity: 0;">
-    ${title} — KIVORA SOFT • Sistema de Gestão Empresarial Certificado pela AGT.
-  </div>
-  <div class="wrapper">
-    <table class="main-table" align="center" width="100%" cellpadding="0" cellspacing="0" role="presentation">
-      <!-- HEADER -->
-      <tr>
-        <td class="header">
-          <a href="https://kivora.visualsoftware.dev" target="_blank" rel="noopener noreferrer" style="text-decoration: none;">
-            <img src="${LOGO_URL}" alt="KIVORA SOFT" width="140" border="0" style="display: block; margin: 0 auto 12px auto; max-width: 140px; height: auto;" />
-          </a>
-          <p class="header-tagline">Sistema de Gestão Empresarial Certificado pela AGT</p>
-        </td>
-      </tr>
-
-      <!-- CONTENT -->
-      <tr>
-        <td class="content">
-          ${contentHtml}
-        </td>
-      </tr>
-
-      <!-- FOOTER -->
-      <tr>
-        <td class="footer">
-          <p><strong>KIVORA SOFT • VISUAL SOFTWARE, LDA</strong></p>
-          <p>Software de Faturação e Gestão Comercial Certificado pela AGT (FE/387/AGT/2026) • Luanda, Angola</p>
-          <p>Sede: Edifício Kivora, Luanda, Angola • NIF Comercial: 5417240324</p>
-          <p>Suporte Técnico: <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> | Geral: <a href="mailto:${COMMERCIAL_EMAIL}">${COMMERCIAL_EMAIL}</a></p>
-          ${footerNote ? `<p style="margin-top: 12px; color: #94a3b8; font-size: 10.5px; border-top: 1px solid #e2e8f0; padding-top: 10px;">${footerNote}</p>` : ''}
-          <p style="margin-top: 10px; color: #94a3b8; font-size: 10px;">Notificação oficial gerada pelo sistema de gestão e licenciamento KIVORA SOFT nos termos da Lei n.º 22/11 de Proteção de Dados de Angola. Se deseja gerir as suas preferências, contacte <a href="mailto:${SUPPORT_EMAIL}?subject=unsubscribe">${SUPPORT_EMAIL}</a>.</p>
-        </td>
-      </tr>
-    </table>
-  </div>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1e293b;">
+  <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#f1f5f9;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="max-width:600px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background-color:#090e1a;padding:28px 24px;text-align:center;border-bottom:3px solid #2563eb;">
+              <a href="https://kivora.visualsoftware.dev" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+                <img src="${LOGO_URL}" alt="Kivora Soft" width="136" border="0" style="display:block;margin:0 auto 10px auto;max-width:136px;height:auto;" />
+              </a>
+              <p style="margin:0;color:#94a3b8;font-size:11px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;">Sistema de Gestão Empresarial Certificado pela AGT</p>
+            </td>
+          </tr>
+          <tr>
+            <td class="content" style="padding:32px 28px;background-color:#ffffff;">
+              ${contentHtml}
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color:#f8fafc;padding:20px 24px;text-align:center;font-size:11.5px;color:#64748b;border-top:1px solid #e2e8f0;line-height:1.6;">
+              <p style="margin:3px 0;"><strong>Kivora Soft • Visual Software, Lda</strong></p>
+              <p style="margin:3px 0;">Software de Faturação e Gestão Comercial Certificado pela AGT (FE/387/AGT/2026) • Luanda, Angola</p>
+              <p style="margin:3px 0;">Suporte e Contacto: <a href="mailto:${SUPPORT_EMAIL}" style="color:#2563eb;text-decoration:none;font-weight:600;">${SUPPORT_EMAIL}</a> • <a href="https://kivora.visualsoftware.dev" style="color:#2563eb;text-decoration:none;font-weight:600;">kivora.visualsoftware.dev</a></p>
+              ${footerNote ? `<p style="margin:10px 0 0;color:#94a3b8;font-size:10.5px;border-top:1px solid #e2e8f0;padding-top:8px;">${footerNote}</p>` : ''}
+              ${isBulk ? `<p style="margin:8px 0 0;color:#94a3b8;font-size:10px;">Comunicado informativo enviado aos utilizadores da plataforma Kivora Soft. Para deixar de receber comunicados, responda para <a href="mailto:${SUPPORT_EMAIL}?subject=unsubscribe" style="color:#2563eb;">${SUPPORT_EMAIL}</a>.</p>` : `<p style="margin:8px 0 0;color:#94a3b8;font-size:10px;">Mensagem automática referente à sua atividade na plataforma Kivora Soft.</p>`}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>
 `;
@@ -665,7 +506,7 @@ export const generateBroadcastTemplate = (data: {
     </div>
   `;
 
-  return getEmailBaseLayout(data.title, content);
+  return getEmailBaseLayout(data.title, content, undefined, true);
 };
 
 /**

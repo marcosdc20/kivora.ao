@@ -182,7 +182,7 @@ service cloud.firestore {
                        request.resource.data.companyName is string ||
                        request.resource.data.email is string;
       allow update: if isAdmin() || (
-        request.resource.data.status in ['atendido', 'pendente', 'em_contacto', 'convertido', 'cancelado']
+        request.resource.data.status in ['atendido', 'pendente', 'em_contacto', 'demonstrado', 'convertido', 'cancelado']
       );
       allow delete: if isAdmin();
     }
@@ -213,14 +213,16 @@ service cloud.firestore {
     match /companies/{companyId} {
       allow read: if true;
       // FIX v2.1: Requer campos mínimos obrigatórios (não apenas um campo OU outro)
-      allow create: if request.resource.data.name is string
-                    && request.resource.data.nif is string
-                    && request.resource.data.nif.size() >= 9;
+      allow create: if isAdmin() || (
+        request.resource.data.name is string
+        && request.resource.data.nif is string
+        && request.resource.data.nif.size() >= 9
+      );
       // Atualização por admin OU sincronização cadastral pelo Kivora Soft / Portal de Parceiros
       allow update: if isAdmin() || (
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'id', 'name', 'nif', 'email', 'phone', 'address',
-          'partner_id', 'partner_code', 'status', 'createdAt', 'updatedAt', 'updated_at'
+          'partner_id', 'partner_code', 'logo_url', 'status', 'createdAt', 'updatedAt', 'updated_at'
         ])
       );
       allow delete: if isAdmin();
@@ -256,12 +258,15 @@ service cloud.firestore {
     match /subscription_invoices/{invoiceId} {
       // Leitura permitida (portal do cliente consulta as suas faturas)
       allow read: if true;
-      // FIX v2.1: Create requer campos obrigatórios mínimos (licenseId + amount)
-      allow create: if request.resource.data.licenseId is string
-                    && request.resource.data.licenseId.size() > 0
-                    && (request.resource.data.amount is number
-                        || request.resource.data.total is number
-                        || request.resource.data.totalAOA is number);
+      // FIX v2.1: Create requer campos obrigatórios mínimos (licenseId/license_id + montante)
+      allow create: if isAdmin() || (
+        ((request.resource.data.licenseId is string && request.resource.data.licenseId.size() > 0)
+          || (request.resource.data.license_id is string && request.resource.data.license_id.size() > 0))
+        && (request.resource.data.amount is number
+            || request.resource.data.total is number
+            || request.resource.data.totalAOA is number
+            || request.resource.data.amount_aoa is number)
+      );
       // Alteração e eliminação apenas por admin
       allow update: if isAdmin();
       allow delete: if isAdmin();
@@ -375,7 +380,7 @@ service cloud.firestore {
     }
     match /admins/{adminId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || (isAuthenticated() && request.auth.uid == adminId);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -426,8 +431,11 @@ service cloud.firestore {
     match /video_support_sessions/{sessionId} {
       allow read: if true;
       // FIX v2.1: Requer campos mínimos de sessão
-      allow create: if request.resource.data.accountId is string
-                    || request.resource.data.licenseKey is string;
+      allow create: if isAdmin() || (
+        request.resource.data.accountId is string
+        || request.resource.data.entityId is string
+        || request.resource.data.licenseKey is string
+      );
       allow update: if true; // Necessário para atualização de estado da sessão
       allow delete: if isAdmin();
     }

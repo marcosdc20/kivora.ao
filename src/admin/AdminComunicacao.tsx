@@ -225,6 +225,28 @@ export const AdminComunicacao: React.FC = () => {
     }
   };
 
+  // Dispara comunicados em lotes de até 25 destinatários com cabeçalho de broadcast (evita erro HTTP 400 acima de 50)
+  const sendChunkedBroadcast = async (emails: string[], subject: string, html: string) => {
+    const batchSize = 25;
+    let totalSent = 0;
+    let lastError = '';
+    for (let i = 0; i < emails.length; i += batchSize) {
+      const chunk = emails.slice(i, i + batchSize);
+      const res = await sendSiteEmail({
+        to: chunk,
+        subject,
+        html,
+        isBulk: true,
+      });
+      if (res.success) {
+        totalSent += chunk.length;
+      } else {
+        lastError = res.error || 'Erro ao enviar lote';
+      }
+    }
+    return { success: totalSent > 0, totalSent, error: lastError };
+  };
+
   const handleCriarComunicado = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!titulo || !mensagem) return;
@@ -255,14 +277,14 @@ export const AdminComunicacao: React.FC = () => {
             senderTitle: 'Administração Geral KIVORA SOFT'
           });
 
-          const res = await sendSiteEmail({
-            to: uniqueEmails,
-            subject: `[Comunicado Oficial KIVORA] ${titulo}`,
-            html,
-          });
+          const res = await sendChunkedBroadcast(
+            uniqueEmails,
+            `[Comunicado Oficial KIVORA] ${titulo}`,
+            html
+          );
 
           if (res.success) {
-            emailResultMsg = `\n\nE-mail disparado para ${uniqueEmails.length} destinatários cadastrados.`;
+            emailResultMsg = `\n\nE-mail disparado para ${res.totalSent} de ${uniqueEmails.length} destinatários cadastrados.`;
           } else {
             emailResultMsg = `\n\nAviso: O comunicado foi guardado no sistema, mas o envio de e-mails falhou (${res.error}). Verifique Configurações ➔ Serviço de E-mails.`;
           }
@@ -308,11 +330,11 @@ export const AdminComunicacao: React.FC = () => {
         senderTitle: 'Administração Geral KIVORA SOFT'
       });
 
-      const res = await sendSiteEmail({
-        to: uniqueEmails,
-        subject: `[Comunicado Oficial KIVORA] ${com.titulo}`,
-        html,
-      });
+      const res = await sendChunkedBroadcast(
+        uniqueEmails,
+        `[Comunicado Oficial KIVORA] ${com.titulo}`,
+        html
+      );
 
       if (res.success) {
         await setDoc(doc(db, 'announcements', com.id), {
@@ -320,7 +342,7 @@ export const AdminComunicacao: React.FC = () => {
           estado: 'enviado',
           lastEmailSentAt: new Date().toISOString()
         }, { merge: true });
-        notify.success(`Comunicado disparado com sucesso por e-mail para ${uniqueEmails.length} destinatários!`);
+        notify.success(`Comunicado disparado com sucesso por e-mail para ${res.totalSent} de ${uniqueEmails.length} destinatários!`);
       } else {
         alertDialog({
           title: 'Erro de Disparo',

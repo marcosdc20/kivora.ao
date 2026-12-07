@@ -281,9 +281,20 @@ export function subscribePartnerPricing(cb: (plans: PartnerPricingPlan[]) => voi
   }
 }
 
-export async function recordPartnerDebt(entry: Omit<PartnerDebtEntry, 'id'>): Promise<void> {
-  const docId = entry.license_id || `debt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+/**
+ * Regista uma entrada no extrato de débitos do parceiro garantindo ID único quando necessário
+ * (evita colisão de update em expansões de postos ou renovações da mesma licença).
+ */
+export async function recordPartnerDebt(
+  entry: Omit<PartnerDebtEntry, 'id'>,
+  options?: { uniqueDocId?: boolean }
+): Promise<void> {
+  const randomSuffix = `${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const docId = options?.uniqueDocId || !entry.license_id
+    ? `DEBT-${randomSuffix}`
+    : entry.license_id;
   const payload: Record<string, any> = {
+    id: docId,
     partner_id: entry.partner_id || '',
     partner_name: entry.partner_name || '',
     license_id: entry.license_id || docId,

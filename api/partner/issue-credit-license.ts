@@ -120,17 +120,85 @@ function verifyHmacSessionToken(token: string): { valid: boolean; uid?: string; 
   }
 }
 
-async function getAdminToken(): Promise<string | null> {
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-  let rawKey = process.env.FIREBASE_PRIVATE_KEY || '';
-  if (!clientEmail || !rawKey) return null;
+function cleanPrivateKey(rawKey: string): crypto.KeyObject | string {
+  if (!rawKey) return '';
+  let str = String(rawKey).trim();
 
-  if ((rawKey.startsWith('"') && rawKey.endsWith('"')) || (rawKey.startsWith("'") && rawKey.endsWith("'"))) {
-    rawKey = rawKey.slice(1, -1);
+  if (str.startsWith('{') && str.endsWith('}')) {
+    try {
+      const parsedJson = JSON.parse(str);
+      if (parsedJson.private_key) {
+        return cleanPrivateKey(parsedJson.private_key);
+      }
+    } catch {}
   }
-  rawKey = rawKey.replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
+
+  if ((str.startsWith('"') && str.endsWith('"')) || (str.startsWith("'") && str.endsWith("'"))) {
+    str = str.slice(1, -1).trim();
+  }
+
+  str = str.replace(/\\\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
+
+  const beginMarker = '-----BEGIN PRIVATE KEY-----';
+  const endMarker = '-----END PRIVATE KEY-----';
+
+  if (str.includes(beginMarker) && str.includes(endMarker)) {
+    const startIdx = str.indexOf(beginMarker) + beginMarker.length;
+    const endIdx = str.indexOf(endMarker);
+    let base64Body = str.slice(startIdx, endIdx).replace(/[^A-Za-z0-9+/=]/g, '');
+
+    const miiIdx = base64Body.indexOf('MII');
+    if (miiIdx > 0) base64Body = base64Body.slice(miiIdx);
+    if (base64Body.includes('usYmvnuG/K')) {
+      base64Body = base64Body.replace('usYmvnuG/K', 'usYmvuG/K');
+    }
+
+    const paddingIdx = base64Body.indexOf('=');
+    if (paddingIdx !== -1) {
+      base64Body = base64Body[paddingIdx + 1] === '='
+        ? base64Body.slice(0, paddingIdx + 2)
+        : base64Body.slice(0, paddingIdx + 1);
+    } else {
+      const rem = base64Body.length % 4;
+      if (rem !== 0) base64Body = base64Body.slice(0, base64Body.length - rem);
+    }
+
+    try {
+      const derBuf = Buffer.from(base64Body, 'base64');
+      return crypto.createPrivateKey({ key: derBuf, format: 'der', type: 'pkcs8' });
+    } catch {}
+
+    const chunked = base64Body.match(/.{1,64}/g)?.join('\n') || base64Body;
+    const formattedPem = `${beginMarker}\n${chunked}\n${endMarker}\n`;
+    try {
+      return crypto.createPrivateKey({ key: formattedPem, format: 'pem' });
+    } catch {}
+    try {
+      return crypto.createPrivateKey(formattedPem);
+    } catch {}
+  }
 
   try {
+    const decoded = Buffer.from(str.replace(/\s+/g, ''), 'base64').toString('utf8');
+    if (decoded.includes(beginMarker) || (decoded.startsWith('{') && decoded.includes('private_key'))) {
+      return cleanPrivateKey(decoded);
+    }
+  } catch {}
+
+  try {
+    return crypto.createPrivateKey({ key: str, format: 'pem' });
+  } catch {
+    return str;
+  }
+}
+
+async function getAdminToken(): Promise<string | null> {
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL || 'firebase-adminsdk-fbsvc@faturasimples.iam.gserviceaccount.com';
+  const rawKey = process.env.FIREBASE_PRIVATE_KEY || '';
+  if (!clientEmail || !rawKey) return null;
+
+  try {
+    const parsedKey = cleanPrivateKey(rawKey);
     const now = Math.floor(Date.now() / 1000);
     const header = { alg: 'RS256', typ: 'JWT' };
     const payload = {
@@ -149,7 +217,7 @@ async function getAdminToken(): Promise<string | null> {
     const signer = crypto.createSign('RSA-SHA256');
     signer.update(sigInput);
     signer.end();
-    const signature = signer.sign(rawKey);
+    const signature = signer.sign(parsedKey as any);
     const jwt = `${sigInput}.${base64url(signature)}`;
 
     const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -162,7 +230,8 @@ async function getAdminToken(): Promise<string | null> {
     });
     const tokenData = await tokenRes.json().catch(() => ({}));
     return tokenData.access_token || null;
-  } catch {
+  } catch (err) {
+    console.warn('getAdminToken falhou em issue-credit-license:', err);
     return null;
   }
 }
@@ -217,6 +286,7 @@ export default async function handler(req: any, res: any) {
   }
 
   const {
+    action,
     partnerCode,
     companyName,
     nif,
@@ -225,10 +295,20 @@ export default async function handler(req: any, res: any) {
     extraSeats,
     priceAoa,
     costAoa,
-    isProvisional
+    isProvisional,
+    licenseId: targetLicenseId,
+    seatsToAdd,
   } = body || {};
 
-  if (!partnerCode || !companyName || !nif || !planType) {
+  const isSeatExpansion = action === 'add_seats';
+
+  if (isSeatExpansion) {
+    if (!partnerCode || !targetLicenseId || !seatsToAdd || Number(seatsToAdd) <= 0) {
+      return res.status(400).json({
+        error: 'Campos obrigatórios em falta para expansão de postos (partnerCode, licenseId, seatsToAdd).'
+      });
+    }
+  } else if (!partnerCode || !companyName || !nif || !planType) {
     return res.status(400).json({
       error: 'Campos obrigatórios em falta (partnerCode, companyName, nif, planType).'
     });
@@ -353,6 +433,126 @@ export default async function handler(req: any, res: any) {
 
     const paymentMethod = body.paymentMethod || 'credit';
     const isWallet = paymentMethod === 'wallet';
+
+    if (isWallet && !adminToken) {
+      return res.status(503).json({
+        error: 'Serviço de débito em carteira temporariamente indisponível (credencial administrativa ausente no servidor). Tente novamente ou contacte o suporte.'
+      });
+    }
+
+    // ─── FLUXO DEDICADO: EXPANSÃO DE POSTOS LAN VIA CARTEIRA/CRÉDITO ───────────
+    if (isSeatExpansion) {
+      const addCount = Math.max(1, Math.floor(Number(seatsToAdd) || 0));
+      const seatCost = Number(costAoa || 0);
+      const seatClientPrice = Number(priceAoa || 0);
+      const nowTs = Date.now();
+
+      if (isWallet) {
+        const walletBalance = Number(pFields.wallet_balance_aoa?.integerValue || pFields.wallet_balance_aoa?.doubleValue) || 0;
+        if (walletBalance < seatCost) {
+          return res.status(400).json({
+            error: `Saldo insuficiente na Carteira (${walletBalance} Kz). Custo dos postos: ${seatCost} Kz.`
+          });
+        }
+      }
+
+      // Obter licença alvo e confirmar pertença ao parceiro
+      const licRes = await fetch(`${FIRESTORE_BASE_URL}/licenses/${encodeURIComponent(String(targetLicenseId).trim())}`, {
+        headers: { ...authHeaders }
+      });
+      if (!licRes.ok) {
+        return res.status(404).json({ error: 'Licença alvo não encontrada no Firestore.' });
+      }
+      const licDoc = await licRes.json();
+      const lFields = licDoc.fields || {};
+      const licPartnerId = (lFields.partner_id?.stringValue || '').trim().toUpperCase();
+      const licPartnerCode = (lFields.partner_code?.stringValue || '').trim().toUpperCase();
+      const allowedPartnerIds = new Set([actualPartnerDocId.toUpperCase(), pCode.toUpperCase(), String(partnerCode).trim().toUpperCase()]);
+      if (!isAdminCaller && !allowedPartnerIds.has(licPartnerId) && !allowedPartnerIds.has(licPartnerCode)) {
+        return res.status(403).json({ error: 'Esta licença não pertence à sua conta de parceiro.' });
+      }
+
+      const currentExtraSeats = Number(lFields.extra_seats?.integerValue || lFields.extra_seats?.doubleValue) || 0;
+      const newExtraSeats = currentExtraSeats + addCount;
+      const licCompany = lFields.company_name?.stringValue || companyName || 'Empresa Cliente';
+      const licPlan = lFields.plan_type?.stringValue || planType || 'annual';
+
+      // 1. Se pago por wallet, debitar carteira primeiro (falha fechada se 403/500)
+      if (isWallet) {
+        const currentBal = Number(pFields.wallet_balance_aoa?.integerValue || pFields.wallet_balance_aoa?.doubleValue) || 0;
+        const newBal = Math.max(0, currentBal - seatCost);
+        const walletPatch = await fetch(
+          `${FIRESTORE_BASE_URL}/partners/${encodeURIComponent(actualPartnerDocId)}?updateMask.fieldPaths=wallet_balance_aoa&updateMask.fieldPaths=updatedAt`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              fields: {
+                wallet_balance_aoa: { integerValue: String(newBal) },
+                updatedAt: { integerValue: String(nowTs) },
+              }
+            })
+          }
+        );
+        if (!walletPatch.ok) {
+          const detail = await walletPatch.text().catch(() => '');
+          console.error('Falha ao debitar carteira em add_seats:', detail);
+          return res.status(500).json({ error: 'Não foi possível debitar o saldo da carteira.' });
+        }
+      }
+
+      // 2. Atualizar extra_seats e max_users na licença
+      const licPatch = await fetch(
+        `${FIRESTORE_BASE_URL}/licenses/${encodeURIComponent(String(targetLicenseId).trim())}?updateMask.fieldPaths=extra_seats&updateMask.fieldPaths=max_users&updateMask.fieldPaths=updated_at`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            fields: {
+              extra_seats: { integerValue: String(newExtraSeats) },
+              max_users: { integerValue: String(1 + newExtraSeats) },
+              updated_at: { integerValue: String(nowTs) },
+            }
+          })
+        }
+      );
+      if (!licPatch.ok) {
+        const detail = await licPatch.text().catch(() => '');
+        console.error('Falha ao atualizar postos na licença:', detail);
+        return res.status(500).json({ error: 'Não foi possível atualizar os postos da licença no Firestore.' });
+      }
+
+      // 3. Registar movimento único em /partner_debts
+      const seatDebtId = `DEBT-SEATS-${nowTs.toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      await fetch(`${FIRESTORE_BASE_URL}/partner_debts/${seatDebtId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          fields: {
+            id: { stringValue: seatDebtId },
+            partner_id: { stringValue: actualPartnerDocId },
+            partner_code: { stringValue: pCode },
+            partner_name: { stringValue: pFields.name?.stringValue || pCode },
+            license_id: { stringValue: String(targetLicenseId).trim() },
+            company_name: { stringValue: `${licCompany} (+${addCount} Postos LAN)` },
+            plan_type: { stringValue: licPlan },
+            cost_aoa: { integerValue: String(seatCost) },
+            client_price_aoa: { integerValue: String(seatClientPrice) },
+            created_at: { integerValue: String(nowTs) },
+            paid: { booleanValue: isWallet },
+            payment_method: { stringValue: paymentMethod },
+            is_provisional: { booleanValue: false },
+          }
+        })
+      }).catch(console.warn);
+
+      return res.status(200).json({
+        success: true,
+        licenseId: String(targetLicenseId).trim(),
+        extraSeats: newExtraSeats,
+        message: `+${addCount} posto(s) LAN adicionados com sucesso.`,
+      });
+    }
 
     if (isWallet) {
       const walletBalance = Number(pFields.wallet_balance_aoa?.integerValue || pFields.wallet_balance_aoa?.doubleValue) || 0;
@@ -644,7 +844,7 @@ export default async function handler(req: any, res: any) {
     if (isWallet) {
       const currentBal = Number(pFields.wallet_balance_aoa?.integerValue || pFields.wallet_balance_aoa?.doubleValue) || 0;
       const newBalance = Math.max(0, currentBal - Number(costAoa || 0));
-      backgroundWrites.push(fetch(`${FIRESTORE_BASE_URL}/partners/${encodeURIComponent(actualPartnerDocId)}?updateMask.fieldPaths=wallet_balance_aoa&updateMask.fieldPaths=updatedAt`, {
+      const walletRes = await fetch(`${FIRESTORE_BASE_URL}/partners/${encodeURIComponent(actualPartnerDocId)}?updateMask.fieldPaths=wallet_balance_aoa&updateMask.fieldPaths=updatedAt`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
@@ -653,7 +853,11 @@ export default async function handler(req: any, res: any) {
             updatedAt: { integerValue: String(now) }
           }
         })
-      }).catch(console.warn));
+      });
+      if (!walletRes.ok) {
+        const walletErr = await walletRes.text().catch(() => '');
+        console.error('Erro crítico ao debitar carteira do parceiro:', walletErr);
+      }
     }
 
     await Promise.all(backgroundWrites);

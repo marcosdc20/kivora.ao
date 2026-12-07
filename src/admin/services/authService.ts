@@ -756,31 +756,58 @@ export async function createClientAccount(params: {
     createdAt: Date.now(),
   }), { merge: true });
 
-  // Também guarda na coleção licenses para suporte ao login por email de licença
+  // Também guarda na coleção licenses para suporte ao login por email de licença (se tiver permissão admin)
   if (params.licenseKey) {
-    await setDoc(doc(db, 'licenses', params.licenseKey), cleanFirestoreData({
-      passwordHash,
-      tempPassword,
-      passwordSetAt: Date.now(),
-    }), { merge: true });
+    try {
+      await setDoc(doc(db, 'licenses', params.licenseKey), cleanFirestoreData({
+        passwordHash,
+        tempPassword,
+        passwordSetAt: Date.now(),
+      }), { merge: true });
+    } catch (e) {
+      console.warn('Aviso ao sincronizar hash de senha na coleção licenses:', e);
+    }
   }
 
   return { tempPassword };
 }
 
 /**
- * Define a palavra-passe para um documento de licença especificamente (com hash seguro)
+ * Define a palavra-passe para um documento de licença e respetiva conta em /users (com hash seguro)
  */
 export async function setClientPassword(licenseKey: string, password: string): Promise<void> {
   const cleanPass = password.trim();
   const passwordHash = await hashKivoraPassword(cleanPass);
-  await setDoc(doc(db, 'licenses', licenseKey), {
-    passwordHash,
-    password: deleteField(),
-    tempPassword: deleteField(),
-    passwordSetAt: Date.now(),
-    updatedAt: Date.now(),
-  }, { merge: true });
+
+  // 1. Atualizar na coleção /users (permitido pelas regras de segurança do portal para o próprio cliente)
+  try {
+    const qUsers = query(collection(db, 'users'), where('licenseKey', '==', licenseKey));
+    const snapUsers = await getDocs(qUsers);
+    for (const userDoc of snapUsers.docs) {
+      await setDoc(userDoc.ref, {
+        passwordHash,
+        password: deleteField(),
+        tempPassword: deleteField(),
+        passwordSetAt: Date.now(),
+        updatedAt: Date.now(),
+      }, { merge: true });
+    }
+  } catch (e) {
+    console.warn('Aviso ao atualizar senha do cliente em /users:', e);
+  }
+
+  // 2. Tentar atualizar também em /licenses (funciona quando executado por um administrador autenticado)
+  try {
+    await setDoc(doc(db, 'licenses', licenseKey), {
+      passwordHash,
+      password: deleteField(),
+      tempPassword: deleteField(),
+      passwordSetAt: Date.now(),
+      updatedAt: Date.now(),
+    }, { merge: true });
+  } catch (e) {
+    console.warn('Aviso ao atualizar senha em /licenses (ignorado se perfil cliente):', e);
+  }
 }
 
 /**
@@ -826,20 +853,26 @@ export async function createOrApprovePartnerAccount(params: {
     console.warn('Aviso ao sincronizar credenciais na coleção users:', err);
   }
 
-  await setDoc(doc(db, 'partners', params.partnerCode), cleanFirestoreData({
+  const partnerRef = doc(db, 'partners', params.partnerCode);
+  const existingPartnerSnap = await getDoc(partnerRef).catch(() => null);
+  const partnerExists = existingPartnerSnap?.exists() ?? false;
+
+  await setDoc(partnerRef, cleanFirestoreData({
     code: params.partnerCode,
     name: params.nome,
     email: params.email.toLowerCase().trim(),
     phone: params.phone || '',
     region: params.region || 'Luanda',
     status: 'active',
-    commission_rate: 20,
-    total_sales: 0,
-    balance_aoa: 0,
+    ...(partnerExists ? {} : {
+      commission_rate: 20,
+      total_sales: 0,
+      balance_aoa: 0,
+      createdAt: Date.now(),
+    }),
     passwordHash,
     ...(mustChange ? { tempPassword: cleanPass } : {}),
     mustChangePassword: mustChange,
-    createdAt: Date.now(),
     updatedAt: Date.now(),
   }), { merge: true });
 }
@@ -847,64 +880,123 @@ export async function createOrApprovePartnerAccount(params: {
 /**
  * Atualiza a palavra-passe do utilizador autenticado no Firestore com hash criptográfico seguro
  */
-export async function changeUserPassword(userId: string, newPass: string, _userEmail?: string, partnerCode?: string): Promise<void> {
+export async function changeUserPassword(userId: string, newPass: string, _userEmail?: string, partnerOrLicenseCode?: string): Promise<void> {
   const cleanPass = newPass.trim();
   if (!cleanPass) throw new Error('A palavra-passe não pode estar vazia.');
   const passwordHash = await hashKivoraPassword(cleanPass);
 
+  const now = Date.now();
   const updatePayload = {
     passwordHash,
     password: deleteField(),
     tempPassword: deleteField(),
     mustChangePassword: false,
-    passwordSetAt: Date.now(),
-    updatedAt: Date.now(),
+    passwordSetAt: now,
+    updatedAt: now,
   };
 
-  // 1. Atualizar na coleção `users` pelo targetId
+  // Payload estrito para /licenses (conforme firestore.rules: hasOnly(['password', 'passwordHash', 'tempPassword', 'passwordSetAt', 'updatedAt']))
+  const licenseUpdatePayload = {
+    passwordHash,
+    password: deleteField(),
+    tempPassword: deleteField(),
+    passwordSetAt: now,
+    updatedAt: now,
+  };
+
+  let updatedCount = 0;
+
+  // 1. Atualizar na coleção `users` pelo targetId (apenas se existir ou for utilizador cliente)
   const targetId = userId.toLowerCase().replace(/[^a-z0-9]/g, '_');
-  try {
-    await setDoc(doc(db, 'users', targetId), updatePayload, { merge: true });
-  } catch (err) {
-    console.warn('Aviso ao atualizar utilizador em users por targetId:', err);
+  if (targetId) {
+    try {
+      const uRef = doc(db, 'users', targetId);
+      const uSnap = await getDoc(uRef).catch(() => null);
+      if (uSnap?.exists()) {
+        await setDoc(uRef, updatePayload, { merge: true });
+        updatedCount++;
+      }
+    } catch (err) {
+      console.warn('Aviso ao atualizar utilizador em users por targetId:', err);
+    }
   }
 
-  // 2. Se email estiver presente e for diferente do targetId, atualiza também
+  // 2. Se email estiver presente e for diferente do targetId, atualiza também se existir
   if (_userEmail) {
     const emailTargetId = _userEmail.toLowerCase().replace(/[^a-z0-9]/g, '_');
-    if (emailTargetId !== targetId) {
+    if (emailTargetId && emailTargetId !== targetId) {
       try {
-        await setDoc(doc(db, 'users', emailTargetId), updatePayload, { merge: true });
+        const euRef = doc(db, 'users', emailTargetId);
+        const euSnap = await getDoc(euRef).catch(() => null);
+        if (euSnap?.exists()) {
+          await setDoc(euRef, updatePayload, { merge: true });
+          updatedCount++;
+        }
       } catch (err) {
         console.warn('Aviso ao atualizar utilizador em users por emailTargetId:', err);
       }
     }
   }
 
-  // 3. Se for parceiro (ou o ID tiver formato de parceiro), atualizar na coleção `partners`
-  const code = (partnerCode || (userId.startsWith('KVR-') || userId.startsWith('KIV-') ? userId : '')).toUpperCase().trim();
+  // 3. Distinguir se o 4º argumento é chave de licença (KVRA-...) ou código de parceiro (KVR-/KIV-)
+  const rawCode = (partnerOrLicenseCode || '').toUpperCase().trim();
+  const isLicenseKey = rawCode.startsWith('KVRA-') || userId.toUpperCase().trim().startsWith('KVRA-');
+  const licenseKeyToUpdate = rawCode.startsWith('KVRA-')
+    ? rawCode
+    : (userId.toUpperCase().trim().startsWith('KVRA-') ? userId.toUpperCase().trim() : '');
+  const code = isLicenseKey
+    ? ''
+    : (rawCode || (userId.startsWith('KVR-') || userId.startsWith('KIV-') ? userId.toUpperCase().trim() : ''));
+
+  if (licenseKeyToUpdate) {
+    try {
+      const licRef = doc(db, 'licenses', licenseKeyToUpdate);
+      const licSnap = await getDoc(licRef).catch(() => null);
+      if (licSnap?.exists()) {
+        await setDoc(licRef, licenseUpdatePayload, { merge: true });
+        updatedCount++;
+      }
+    } catch (err) {
+      console.warn('Aviso ao atualizar palavra-passe na licença:', err);
+    }
+  }
+
   if (code) {
     try {
-      await setDoc(doc(db, 'partners', code), updatePayload, { merge: true });
+      const pRef = doc(db, 'partners', code);
+      const pSnap = await getDoc(pRef).catch(() => null);
+      if (pSnap?.exists()) {
+        await setDoc(pRef, updatePayload, { merge: true });
+        updatedCount++;
+      }
     } catch (err) {
       console.warn('Aviso ao atualizar parceiro em partners por código:', err);
     }
   }
 
-  // 4. Sincronização abrangente em background: varre parceiros e utilizadores com o mesmo email ou código
+  // 4. Sincronização abrangente: atualiza parceiros, utilizadores e licenças associados ao email/código
   try {
-    const [snapPartners, snapUsers] = await Promise.all([
+    const queries: Promise<any>[] = [
       getDocs(collection(db, 'partners')).catch(() => null),
       getDocs(collection(db, 'users')).catch(() => null),
-    ]);
+    ];
+    if (_userEmail && isLicenseKey) {
+      queries.push(
+        getDocs(query(collection(db, 'licenses'), where('client_email', '==', _userEmail.toLowerCase().trim()))).catch(() => null)
+      );
+    }
 
-    if (snapPartners && !snapPartners.empty) {
+    const [snapPartners, snapUsers, snapLicenses] = await Promise.all(queries);
+
+    if (snapPartners && !snapPartners.empty && !isLicenseKey) {
       for (const pDoc of snapPartners.docs) {
         const d = pDoc.data();
         const matchesCode = code && (pDoc.id.toUpperCase() === code || (d.code && String(d.code).toUpperCase() === code));
         const matchesEmail = _userEmail && d.email && String(d.email).toLowerCase() === _userEmail.toLowerCase();
         if (matchesCode || matchesEmail) {
-          await setDoc(doc(db, 'partners', pDoc.id), updatePayload, { merge: true }).catch(() => {});
+          await setDoc(doc(db, 'partners', pDoc.id), updatePayload, { merge: true })
+            .then(() => { updatedCount++; })
+            .catch(() => {});
         }
       }
     }
@@ -913,14 +1005,31 @@ export async function changeUserPassword(userId: string, newPass: string, _userE
       for (const uDoc of snapUsers.docs) {
         const d = uDoc.data();
         const matchesCode = code && d.partnerCode && String(d.partnerCode).toUpperCase() === code;
+        const matchesLicense = licenseKeyToUpdate && d.licenseKey && String(d.licenseKey).toUpperCase() === licenseKeyToUpdate;
         const matchesEmail = _userEmail && d.email && String(d.email).toLowerCase() === _userEmail.toLowerCase();
-        if (matchesCode || matchesEmail) {
-          await setDoc(doc(db, 'users', uDoc.id), updatePayload, { merge: true }).catch(() => {});
+        if (matchesCode || matchesLicense || matchesEmail) {
+          await setDoc(doc(db, 'users', uDoc.id), updatePayload, { merge: true })
+            .then(() => { updatedCount++; })
+            .catch(() => {});
+        }
+      }
+    }
+
+    if (snapLicenses && !snapLicenses.empty) {
+      for (const lDoc of snapLicenses.docs) {
+        if (lDoc.id.toUpperCase() !== licenseKeyToUpdate) {
+          await setDoc(doc(db, 'licenses', lDoc.id), licenseUpdatePayload, { merge: true })
+            .then(() => { updatedCount++; })
+            .catch(() => {});
         }
       }
     }
   } catch (syncErr) {
     console.warn('Aviso na sincronização abrangente de nova palavra-passe:', syncErr);
+  }
+
+  if (updatedCount === 0) {
+    throw new Error('Não foi possível gravar a nova palavra-passe no servidor. Verifique a ligação e tente novamente.');
   }
 
   // 5. Atualiza sessão em cache local
@@ -1013,13 +1122,7 @@ export async function ensureAdminFirebaseAuth(password?: string): Promise<boolea
     }
   }
 
-  // 2. Tentar credencial master de emergência do Kivora Cloud
-  try {
-    await signInWithEmailAndPassword(auth, 'admin@kivora.ao', 'KivoraMaster2026!');
-    return true;
-  } catch (err: any) {
-    console.warn('ensureAdminFirebaseAuth fallback aviso:', err.message);
-    return false;
-  }
+  // Sem credenciais hardcoded no bundle frontend: requer palavra-passe explícita do administrador
+  return false;
 }
 

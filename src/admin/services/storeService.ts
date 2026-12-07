@@ -192,7 +192,7 @@ export async function createStoreOrder(orderData: Omit<StoreOrder, 'id' | 'order
       status: orderData.status || 'pending',
     };
 
-    await setDoc(doc(db, ORDERS_COLLECTION, id), newOrder);
+    await setDoc(doc(db, ORDERS_COLLECTION, id), cleanFirestoreData(newOrder));
     return { success: true, id, orderNumber };
   } catch (error: any) {
     console.error('Erro ao registar encomenda:', error);

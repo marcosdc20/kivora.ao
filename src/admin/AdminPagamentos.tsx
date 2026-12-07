@@ -59,53 +59,100 @@ export const AdminPagamentos: React.FC = () => {
   const [method, setMethod] = useState<'Multicaixa Express' | 'Transferência Bancária (IBAN)' | 'Numerário'>('Transferência Bancária (IBAN)');
   const [status, setStatus] = useState<'paid' | 'pending'>('paid');
 
-  // Sincronização em Tempo Real com Firestore (/licenses)
+  // Sincronização em Tempo Real com Firestore (/subscription_invoices + /licenses unificados)
   useEffect(() => {
+    let realInvoicesMap = new Map<string, SubscriptionInvoice>();
+    let licenseFallbackMap = new Map<string, SubscriptionInvoice>();
+
+    const emitMerged = () => {
+      const merged = new Map<string, SubscriptionInvoice>();
+      // 1. Primeiro coloca as faturas oficiais persistidas em /subscription_invoices (têm prioridade e número estável)
+      realInvoicesMap.forEach((inv, key) => merged.set(key, inv));
+      // 2. Para licenças antigas sem documento em /subscription_invoices, cria entrada derivada estável pelo ID
+      licenseFallbackMap.forEach((inv, key) => {
+        if (!merged.has(key)) merged.set(key, inv);
+      });
+      const list = Array.from(merged.values());
+      list.sort((a, b) => (b.issue_date || '').localeCompare(a.issue_date || ''));
+      setInvoices(list);
+      setLoadingInvoices(false);
+    };
+
     try {
-      const unsub = onSnapshot(collection(db, 'licenses'), (snapshot) => {
-        const fireInvoices: SubscriptionInvoice[] = [];
-        let count = 1;
+      const unsubReal = onSnapshot(collection(db, 'subscription_invoices'), (snapshot) => {
+        const nextMap = new Map<string, SubscriptionInvoice>();
         snapshot.forEach((docSnap) => {
           const d = docSnap.data();
-          const num = String(count++).padStart(4, '0');
+          const licId = String(d.licenseId || d.license_id || docSnap.id).trim();
+          const rawStatus = String(d.status || 'paid').toLowerCase();
+          const normStatus: 'paid' | 'pending' | 'overdue' =
+            rawStatus === 'paid' || rawStatus === 'active' ? 'paid' :
+            rawStatus === 'overdue' || rawStatus === 'expired' ? 'overdue' : 'pending';
+          nextMap.set(licId, {
+            id: licId,
+            invoice_number: d.invoice_number || `FT-${new Date().getFullYear()}/${licId.slice(-5).toUpperCase()}`,
+            company_name: d.company_name || 'Empresa Cliente',
+            nif: d.nif || '5400000000',
+            plan_label: d.plan_label || 'Plano Anual - KIVORA SOFT',
+            amount_aoa: Number(d.amount_aoa ?? d.totalAOA ?? d.amount ?? 0),
+            status: normStatus,
+            issue_date: d.issue_date || (d.created_at ? new Date(Number(d.created_at)).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]),
+            due_date: d.due_date || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+            payment_method: d.payment_method,
+          });
+        });
+        realInvoicesMap = nextMap;
+        emitMerged();
+      }, (err) => {
+        console.warn('Erro ao escutar subscription_invoices:', err);
+      });
+
+      const unsubLic = onSnapshot(collection(db, 'licenses'), (snapshot) => {
+        const nextFallback = new Map<string, SubscriptionInvoice>();
+        const planMap: Record<string, string> = {
+          daily: 'Plano Diário',
+          weekly: 'Plano Semanal',
+          biweekly: 'Plano Quinzenal',
+          monthly: 'Plano Mensal',
+          quarterly: 'Plano Trimestral',
+          semiannual: 'Plano Semestral',
+          annual: 'Plano Anual',
+          quadrennial: 'Plano Quadrienal',
+          lifetime: 'Plano Vitalício'
+        };
+        snapshot.forEach((docSnap) => {
+          const d = docSnap.data();
           const isPaid = d.status === 'active';
           const isOverdue = d.status === 'expired';
-          const planMap: Record<string, string> = {
-            daily: 'Plano Diário',
-            weekly: 'Plano Semanal',
-            biweekly: 'Plano Quinzenal',
-            monthly: 'Plano Mensal',
-            quarterly: 'Plano Trimestral',
-            semiannual: 'Plano Semestral',
-            annual: 'Plano Anual',
-            quadrennial: 'Plano Quadrienal',
-            lifetime: 'Plano Vitalício'
-          };
           const planStr = planMap[d.plan_type] || d.plan_type || 'Plano Anual';
           const price = Number(d.price_aoa) || (d.plan_type === 'monthly' ? 25000 : d.plan_type === 'lifetime' ? 1500000 : 250000);
+          const createdMs = typeof d.created_at === 'number' ? d.created_at : Date.now();
+          const year = new Date(createdMs).getFullYear();
 
-          fireInvoices.push({
+          nextFallback.set(docSnap.id, {
             id: docSnap.id,
-            invoice_number: `FT-2026/${num}`,
+            invoice_number: `FT-${year}/${docSnap.id.slice(-5).toUpperCase()}`,
             company_name: d.company_name || d.client_email || 'Empresa Cliente',
             nif: d.nif || '5400000000',
             plan_label: `${planStr} - KIVORA SOFT`,
             amount_aoa: price,
             status: isPaid ? 'paid' : isOverdue ? 'overdue' : 'pending',
-            issue_date: d.created_at ? new Date(typeof d.created_at === 'number' ? d.created_at : Date.now()).toISOString().split('T')[0] : '2026-08-01',
-            due_date: d.expires_at ? new Date(typeof d.expires_at === 'number' ? d.expires_at : Date.now() + 30 * 86400000).toISOString().split('T')[0] : '2026-08-30',
+            issue_date: new Date(createdMs).toISOString().split('T')[0],
+            due_date: d.expires_at ? new Date(typeof d.expires_at === 'number' ? d.expires_at : Date.now() + 30 * 86400000).toISOString().split('T')[0] : new Date(createdMs + 30 * 86400000).toISOString().split('T')[0],
             payment_method: isPaid ? 'Transferência Bancária (IBAN)' : undefined
           });
         });
-
-        setInvoices(fireInvoices);
-        setLoadingInvoices(false);
+        licenseFallbackMap = nextFallback;
+        emitMerged();
       }, (err) => {
         console.warn('Erro ao escutar licenses:', err);
         setLoadingInvoices(false);
       });
 
-      return () => unsub();
+      return () => {
+        unsubReal();
+        unsubLic();
+      };
     } catch (e) {
       console.warn(e);
       setLoadingInvoices(false);
@@ -175,7 +222,7 @@ export const AdminPagamentos: React.FC = () => {
         nif: companyNif || '5400000000',
         plan_type: 'annual',
         price_aoa: amount,
-        status: status === 'paid' ? 'active' : 'pending',
+        status: status === 'paid' ? 'active' : 'suspended',
         created_at: Date.now(),
         expires_at: Date.now() + 365 * 86400000,
         notes: `Fatura ${newInv.invoice_number} emitida via Admin`,

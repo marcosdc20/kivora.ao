@@ -31,6 +31,7 @@ export const SuportePage: React.FC<SuportePageProps> = ({ initialSubject }) => {
   const [hpField, setHpField] = useState('');
   
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [ticketProtocol, setTicketProtocol] = useState<string | null>(null);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
 
@@ -44,6 +45,7 @@ export const SuportePage: React.FC<SuportePageProps> = ({ initialSubject }) => {
     if (!nome || !telefone || !mensagem) return;
 
     setSubmitting(true);
+    setSubmitError(null);
 
     // Bot trap
     if (hpField) {
@@ -109,10 +111,9 @@ export const SuportePage: React.FC<SuportePageProps> = ({ initialSubject }) => {
           // ignore
         }
       }
-    } catch {
-      // Fallback gracioso
-      const fallbackProtocol = `TICK-AO-${Date.now().toString().slice(-6)}`;
-      setTicketProtocol(fallbackProtocol);
+    } catch (err: any) {
+      console.error('Erro ao criar chamado de suporte no Firebase:', err);
+      setSubmitError('Não foi possível registar o chamado de suporte no servidor. Verifique a ligação à internet e tente novamente ou contacte-nos via WhatsApp.');
     } finally {
       setSubmitting(false);
     }
@@ -351,6 +352,11 @@ export const SuportePage: React.FC<SuportePageProps> = ({ initialSubject }) => {
             </div>
           ) : (
             <form onSubmit={handleSubmitTicket} className="max-w-3xl mx-auto space-y-6">
+              {submitError && (
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">
+                  {submitError}
+                </div>
+              )}
               {/* Honeypot Invisível anti-spam */}
               <input
                 type="text"

@@ -159,7 +159,7 @@ function createDefaultAccount(
 
 function saveLocalAccount(account: VideoSupportAccount) {
   localStorage.setItem(`${STORAGE_PREFIX}${account.id}`, JSON.stringify(account));
-  
+
   // Atualizar índice geral de contas locais
   try {
     const rawAll = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
@@ -185,7 +185,7 @@ export function subscribeVideoSupportAccount(
   if (localData) {
     try {
       callback(JSON.parse(localData));
-    } catch {}
+    } catch { }
   }
 
   try {
@@ -206,7 +206,7 @@ export function subscribeVideoSupportAccount(
     return unsub;
   } catch (err) {
     console.warn('Erro subscribeVideoSupportAccount:', err);
-    return () => {};
+    return () => { };
   }
 }
 
@@ -227,7 +227,7 @@ export async function purchaseVideoMinutes(params: {
 }): Promise<{ success: boolean; account: VideoSupportAccount; message: string }> {
   const sanitizedId = (params.entityId || params.nif || params.email || 'demo-account').replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
   const current = await getOrCreateVideoSupportAccount(sanitizedId, params.entityName, params.entityType, params.email, params.nif);
-  
+
   const additionalSeconds = params.minutes * 60;
   const settings = getCachedSystemSettings();
   const pricePerMin = settings.videoCallPricePerMinute ?? 300;
@@ -323,14 +323,22 @@ export async function recordCompletedVideoSession(params: {
     console.warn('Erro ao salvar sessão no cache global:', e);
   }
 
-  // Sincronizar com Firestore
+  // Sincronizar com Firestore (envia apenas os campos operacionais permitidos pelas regras anti-tampering)
   try {
     const docRef = doc(db, 'video_support_accounts', sanitizedId);
-    await setDoc(docRef, cleanFirestoreData(updatedAccount), { merge: true });
+    await setDoc(docRef, cleanFirestoreData({
+      totalMinutesSpent: updatedAccount.totalMinutesSpent,
+      remainingSeconds: updatedAccount.remainingSeconds,
+      lastUpdated: updatedAccount.lastUpdated,
+      history: updatedAccount.history,
+    }), { merge: true });
 
-    // Gravar também na coleção global de sessões para o admin auditar
+    // Gravar também na coleção global de sessões para o admin auditar (inclui accountId exigido pelas regras)
     const sessionDocRef = doc(db, 'video_support_sessions', newSession.id);
-    await setDoc(sessionDocRef, cleanFirestoreData(newSession));
+    await setDoc(sessionDocRef, cleanFirestoreData({
+      ...newSession,
+      accountId: sanitizedId,
+    }));
   } catch (err) {
     console.warn('Erro ao persistir sessão no Firestore:', err);
   }
@@ -387,7 +395,7 @@ export async function getAllVideoSupportAccounts(): Promise<VideoSupportAccount[
         const parsed = JSON.parse(rawAll);
         return Object.values(parsed);
       }
-    } catch {}
+    } catch { }
   }
 
   return list;
@@ -416,7 +424,7 @@ export async function getAllVideoSupportSessions(): Promise<VideoSupportSession[
       if (rawSessions) {
         return JSON.parse(rawSessions);
       }
-    } catch {}
+    } catch { }
   }
 
   return list;

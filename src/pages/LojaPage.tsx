@@ -14,6 +14,7 @@ import {
 } from '../admin/services/storeService';
 import { DeliveryRate } from '../admin/types';
 import { getCachedSystemSettings } from '../services/systemSettingsService';
+import { notify } from '../services/notificationService';
 
 // Importação Direta e Confiável das Imagens de Produto Padrão (Vite Asset Pipeline)
 import posBundleImg from '../assets/products/pos_bundle_kit.jpg';
@@ -522,6 +523,12 @@ export const LojaPage: React.FC<LojaPageProps> = ({ onNavigatePage }) => {
         items: orderItems,
       });
 
+      if (!res.success) {
+        notify.warning('Não foi possível gravar a encomenda no painel central agora, mas abriremos o WhatsApp para atendimento direto.');
+      } else {
+        notify.success(`Encomenda ${res.orderNumber} registada com sucesso!`);
+      }
+
       const orderRef = res.orderNumber || `KV-PED-${Date.now().toString().slice(-4)}`;
 
       // 2. Abrir mensagem pré-formatada no WhatsApp Oficial
@@ -544,8 +551,9 @@ export const LojaPage: React.FC<LojaPageProps> = ({ onNavigatePage }) => {
       const targetPhone = getCachedSystemSettings().phoneRaw || '244974855494';
       window.open(`https://wa.me/${targetPhone}?text=${encoded}`, '_blank');
       setIsCartOpen(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erro ao registar encomenda:', err);
+      notify.error('Erro ao processar encomenda: ' + (err?.message || 'Verifique a ligação e tente novamente.'));
     } finally {
       setSubmittingOrder(false);
     }

@@ -31,17 +31,27 @@ export const AdminAuditoria: React.FC = () => {
         const fireLogs: AuditLogEntry[] = [];
         snapshot.forEach((docSnap) => {
           const d = docSnap.data();
+          const rawCat = String(d.category || '').toLowerCase();
+          const mappedCategory: AuditLogEntry['category'] =
+            rawCat === 'security' || rawCat === 'license' || rawCat === 'company' || rawCat === 'system'
+              ? (rawCat as AuditLogEntry['category'])
+              : d.event === 'PARTNER_WALLET_TOPUP' ? 'company' : 'system';
+          const fallbackDetails = d.event === 'PARTNER_WALLET_TOPUP'
+            ? `Recarga de carteira: ${Number(d.amount_aoa || 0).toLocaleString('pt-AO')} Kz (${d.reference || 'Admin'})`
+            : 'Operação auditada e assinada com sucesso.';
           fireLogs.push({
             id: docSnap.id,
-            action: d.action || 'Operação de Sistema',
-            category: d.category || 'system',
-            target: d.target || 'Kivora Core',
+            action: d.action || (d.event === 'PARTNER_WALLET_TOPUP' ? 'Recarga de Carteira de Parceiro' : d.event) || 'Operação de Sistema',
+            category: mappedCategory,
+            target: d.target || (d.partner_name ? `${d.partner_name} (${d.partner_code || d.partner_id || ''})` : 'Kivora Core'),
             actor_email: d.actor_email || 'admin@kivora.ao',
             ip_address: d.ip_address || '102.214.12.89 (Angola)',
-            timestamp: Number(d.timestamp) || Date.now(),
-            details: d.details || 'Operação auditada e assinada com sucesso.'
+            timestamp: Number(d.timestamp || d.created_at) || Date.now(),
+            details: d.details || fallbackDetails
           });
         });
+
+        fireLogs.sort((a, b) => b.timestamp - a.timestamp);
 
         // Se a coleção estiver vazia no Firebase, gera logs reais baseados no status do sistema
         if (fireLogs.length === 0) {

@@ -1,6 +1,7 @@
 import { db } from '../lib/firebase';
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { getCachedSystemSettings } from './systemSettingsService';
+import { cleanFirestoreData } from '../lib/firestoreUtils';
 import {
   generateClientCredentialsTemplate,
   generateLicenseDeliveryTemplate,
@@ -36,7 +37,7 @@ export const DEFAULT_SITE_EMAIL_CONFIG: SiteEmailConfig = {
   provider: 'gmail',
   apiKey: (import.meta.env.VITE_SMTP_PASS as string) || '',
   senderEmail: 'kivora.angola@gmail.com',
-  senderName: 'KIVORA SOFT',
+  senderName: 'Kivora Soft',
   smtpHost: 'smtp.gmail.com',
   smtpPort: 465,
   smtpUser: 'kivora.angola@gmail.com',
@@ -100,18 +101,16 @@ export const subscribeSiteEmailConfig = (callback: (cfg: SiteEmailConfig) => voi
 export const saveSiteEmailConfig = async (config: SiteEmailConfig): Promise<boolean> => {
   try {
     const docRef = doc(db, CONFIG_DOC_PATH[0], CONFIG_DOC_PATH[1]);
-    const payload = {
+    const payload = cleanFirestoreData({
       ...config,
       lastUpdated: new Date().toISOString(),
-    };
+    });
     await setDoc(docRef, payload, { merge: true });
     localStorage.setItem('kivora_site_email_config', JSON.stringify(payload));
     return true;
   } catch (e: any) {
-    console.error('Erro ao salvar email_config:', e);
-    // Fallback local se Firestore falhar
-    localStorage.setItem('kivora_site_email_config', JSON.stringify(config));
-    return true;
+    console.error('Erro ao salvar email_config no Firestore:', e);
+    return false;
   }
 };
 
@@ -124,38 +123,47 @@ export const sendSiteEmail = async (options: {
   html: string;
   text?: string;
   replyTo?: string;
+  isBulk?: boolean;
   configOverride?: SiteEmailConfig;
 }): Promise<{ success: boolean; messageId?: string; error?: string }> => {
   const cfg = options.configOverride || await getSiteEmailConfig();
 
   const recipients = Array.isArray(options.to) ? options.to : [options.to];
   const senderEmail = cfg.senderEmail || 'kivora.angola@gmail.com';
-  const fromAddress = `"${cfg.senderName || 'KIVORA SOFT'}" <${senderEmail}>`;
+  const safeSenderName = (cfg.senderName || 'Kivora Soft') === 'KIVORA SOFT' ? 'Kivora Soft' : (cfg.senderName || 'Kivora Soft');
+  const fromAddress = `"${safeSenderName}" <${senderEmail}>`;
+  const hasExplicitCreds = Boolean(options.configOverride || (cfg.apiKey && cfg.apiKey.trim()) || (cfg.smtpPass && cfg.smtpPass.trim()));
 
   // 1. Tentar o endpoint de envio seguro (/api/send-email)
-  // O endpoint /api/send-email resolve as credenciais no servidor caso o cliente não tenha acesso direto
+  // Apenas envia override de credenciais/SMTP quando explícito (evita sobrescrever a config real do servidor com defaults anónimos)
   try {
+    const requestPayload: Record<string, any> = {
+      to: recipients,
+      subject: options.subject,
+      html: options.html,
+      text: options.text,
+      replyTo: options.replyTo,
+      isBulk: Boolean(options.isBulk),
+    };
+
+    if (hasExplicitCreds) {
+      requestPayload.provider = cfg.provider;
+      requestPayload.apiKey = cfg.apiKey || cfg.smtpPass;
+      requestPayload.senderEmail = senderEmail;
+      requestPayload.senderName = safeSenderName;
+      requestPayload.from = fromAddress;
+      requestPayload.smtpHost = cfg.smtpHost || (cfg.provider === 'gmail' ? 'smtp.gmail.com' : undefined);
+      requestPayload.smtpPort = cfg.smtpPort || (cfg.provider === 'gmail' ? 465 : 587);
+      requestPayload.smtpUser = cfg.smtpUser || senderEmail;
+      requestPayload.smtpPass = cfg.smtpPass || cfg.apiKey;
+    }
+
     const serverlessRes = await fetch('/api/send-email', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        provider: cfg.provider,
-        apiKey: cfg.apiKey || cfg.smtpPass,
-        senderEmail,
-        senderName: cfg.senderName || 'KIVORA SOFT',
-        from: fromAddress,
-        to: recipients,
-        subject: options.subject,
-        html: options.html,
-        text: options.text,
-        replyTo: options.replyTo,
-        smtpHost: cfg.smtpHost || (cfg.provider === 'gmail' ? 'smtp.gmail.com' : undefined),
-        smtpPort: cfg.smtpPort || (cfg.provider === 'gmail' ? 465 : 587),
-        smtpUser: cfg.smtpUser || senderEmail,
-        smtpPass: cfg.smtpPass || cfg.apiKey,
-      }),
+      body: JSON.stringify(requestPayload),
     });
 
     const data = await serverlessRes.json().catch(() => ({}));
@@ -478,9 +486,11 @@ export const sendDemoLeadEmails = async (data: {
     );
   }
 
+  const hasCustomerEmail = Boolean(data.email && data.email.includes('@'));
   const results = await Promise.allSettled(promises);
-  const customerSent = isSettledSuccess(results[0]);
-  const adminSent = results.slice(1).some(isSettledSuccess);
+  const customerSent = hasCustomerEmail ? isSettledSuccess(results[0]) : false;
+  const adminResults = hasCustomerEmail ? results.slice(1) : results;
+  const adminSent = adminResults.some(isSettledSuccess);
 
   return { customerSent, adminSent };
 };
@@ -611,9 +621,11 @@ export const sendSupportTicketEmails = async (data: {
     );
   }
 
+  const hasCustomerEmail = Boolean(data.email && data.email.includes('@'));
   const results = await Promise.allSettled(promises);
-  const customerSent = isSettledSuccess(results[0]);
-  const adminSent = results.slice(1).some(isSettledSuccess);
+  const customerSent = hasCustomerEmail ? isSettledSuccess(results[0]) : false;
+  const adminResults = hasCustomerEmail ? results.slice(1) : results;
+  const adminSent = adminResults.some(isSettledSuccess);
 
   return { customerSent, adminSent };
 };

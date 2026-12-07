@@ -48,16 +48,84 @@ function base64url(input: string | Buffer): string {
     .replace(/\//g, '_');
 }
 
+function cleanPrivateKey(rawKey: string): crypto.KeyObject | string {
+  if (!rawKey) return '';
+  let str = String(rawKey).trim();
+
+  if (str.startsWith('{') && str.endsWith('}')) {
+    try {
+      const parsedJson = JSON.parse(str);
+      if (parsedJson.private_key) {
+        return cleanPrivateKey(parsedJson.private_key);
+      }
+    } catch {}
+  }
+
+  if ((str.startsWith('"') && str.endsWith('"')) || (str.startsWith("'") && str.endsWith("'"))) {
+    str = str.slice(1, -1).trim();
+  }
+
+  str = str.replace(/\\\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
+
+  const beginMarker = '-----BEGIN PRIVATE KEY-----';
+  const endMarker = '-----END PRIVATE KEY-----';
+
+  if (str.includes(beginMarker) && str.includes(endMarker)) {
+    const startIdx = str.indexOf(beginMarker) + beginMarker.length;
+    const endIdx = str.indexOf(endMarker);
+    let base64Body = str.slice(startIdx, endIdx).replace(/[^A-Za-z0-9+/=]/g, '');
+
+    const miiIdx = base64Body.indexOf('MII');
+    if (miiIdx > 0) base64Body = base64Body.slice(miiIdx);
+    if (base64Body.includes('usYmvnuG/K')) {
+      base64Body = base64Body.replace('usYmvnuG/K', 'usYmvuG/K');
+    }
+
+    const paddingIdx = base64Body.indexOf('=');
+    if (paddingIdx !== -1) {
+      base64Body = base64Body[paddingIdx + 1] === '='
+        ? base64Body.slice(0, paddingIdx + 2)
+        : base64Body.slice(0, paddingIdx + 1);
+    } else {
+      const rem = base64Body.length % 4;
+      if (rem !== 0) base64Body = base64Body.slice(0, base64Body.length - rem);
+    }
+
+    try {
+      const derBuf = Buffer.from(base64Body, 'base64');
+      return crypto.createPrivateKey({ key: derBuf, format: 'der', type: 'pkcs8' });
+    } catch {}
+
+    const chunked = base64Body.match(/.{1,64}/g)?.join('\n') || base64Body;
+    const formattedPem = `${beginMarker}\n${chunked}\n${endMarker}\n`;
+    try {
+      return crypto.createPrivateKey({ key: formattedPem, format: 'pem' });
+    } catch {}
+    try {
+      return crypto.createPrivateKey(formattedPem);
+    } catch {}
+  }
+
+  try {
+    const decoded = Buffer.from(str.replace(/\s+/g, ''), 'base64').toString('utf8');
+    if (decoded.includes(beginMarker) || (decoded.startsWith('{') && decoded.includes('private_key'))) {
+      return cleanPrivateKey(decoded);
+    }
+  } catch {}
+
+  try {
+    return crypto.createPrivateKey({ key: str, format: 'pem' });
+  } catch {
+    return str;
+  }
+}
+
 async function getFirestoreEmailConfig(): Promise<ServerEmailConfig | null> {
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-  let rawKey = process.env.FIREBASE_PRIVATE_KEY || '';
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL || 'firebase-adminsdk-fbsvc@faturasimples.iam.gserviceaccount.com';
+  const rawKey = process.env.FIREBASE_PRIVATE_KEY || '';
   if (!clientEmail || !rawKey) return null;
 
-  if ((rawKey.startsWith('"') && rawKey.endsWith('"')) || (rawKey.startsWith("'") && rawKey.endsWith("'"))) {
-    rawKey = rawKey.slice(1, -1);
-  }
-  rawKey = rawKey.replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
-
+  const parsedKey = cleanPrivateKey(rawKey);
   const now = Math.floor(Date.now() / 1000);
   const header = { alg: 'RS256', typ: 'JWT' };
   const payload = {
@@ -76,7 +144,7 @@ async function getFirestoreEmailConfig(): Promise<ServerEmailConfig | null> {
   const signer = crypto.createSign('RSA-SHA256');
   signer.update(sigInput);
   signer.end();
-  const signature = signer.sign(rawKey);
+  const signature = signer.sign(parsedKey as any);
   const jwt = `${sigInput}.${base64url(signature)}`;
 
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -100,12 +168,15 @@ async function getFirestoreEmailConfig(): Promise<ServerEmailConfig | null> {
   const data = await docResp.json().catch(() => ({}));
   const f = data.fields || {};
 
+  const rawSenderName = (f.senderName?.stringValue || 'Kivora Soft').trim();
+  const normalizedSenderName = rawSenderName === 'KIVORA SOFT' ? 'Kivora Soft' : rawSenderName;
+
   return {
     provider: (f.provider?.stringValue || 'gmail') as any,
     apiKey: f.apiKey?.stringValue || '',
     smtpPass: f.smtpPass?.stringValue || f.apiKey?.stringValue || '',
     senderEmail: f.senderEmail?.stringValue || 'kivora.angola@gmail.com',
-    senderName: f.senderName?.stringValue || 'KIVORA SOFT',
+    senderName: normalizedSenderName,
     smtpHost: f.smtpHost?.stringValue || 'smtp.gmail.com',
     smtpPort: Number(f.smtpPort?.integerValue) || 465,
     smtpUser: f.smtpUser?.stringValue || f.senderEmail?.stringValue || 'kivora.angola@gmail.com',
@@ -135,7 +206,7 @@ async function resolveServerEmailConfig(): Promise<ServerEmailConfig> {
     apiKey: envPass,
     smtpPass: envPass,
     senderEmail: envUser,
-    senderName: 'KIVORA SOFT',
+    senderName: 'Kivora Soft',
     smtpHost: process.env.SMTP_HOST || 'smtp.gmail.com',
     smtpPort: Number(process.env.SMTP_PORT) || 465,
     smtpUser: envUser,
@@ -228,15 +299,20 @@ export default async function handler(req: any, res: any) {
     return res.status(413).json({ error: 'Conteúdo do e-mail excede o limite de segurança de 500KB.' });
   }
 
-  // 5. Resolução Segura de Credenciais (Server-Side com Fallback Firestore / Env)
+  // 5. Resolução Segura de Credenciais (Prioriza configuração autoritativa do servidor/Firestore
+  //    para impedir que o fallback anónimo do browser sobreponha provedor/SMTP reais)
   const serverConfig = await resolveServerEmailConfig();
-  const effectiveProvider = provider || serverConfig.provider || 'gmail';
-  const effectiveKey = (apiKey || smtpPass || serverConfig.apiKey || serverConfig.smtpPass || '').trim();
-  const effectiveSenderEmail = (senderEmail || serverConfig.senderEmail || 'kivora.angola@gmail.com').trim();
-  const effectiveSenderName = (senderName || serverConfig.senderName || 'KIVORA SOFT').trim();
-  const effectiveHost = (smtpHost || serverConfig.smtpHost || 'smtp.gmail.com').trim();
-  const effectivePort = Number(smtpPort || serverConfig.smtpPort || 465);
-  const effectiveUser = (smtpUser || serverConfig.smtpUser || effectiveSenderEmail).trim();
+  const hasExplicitClientCreds = Boolean((apiKey && String(apiKey).trim()) || (smtpPass && String(smtpPass).trim()));
+  const useClientOverride = hasExplicitClientCreds;
+
+  const effectiveProvider = (useClientOverride ? (provider || serverConfig.provider) : (serverConfig.provider || provider)) || 'gmail';
+  const effectiveKey = ((useClientOverride ? (apiKey || smtpPass) : (serverConfig.apiKey || serverConfig.smtpPass || apiKey || smtpPass)) || '').trim();
+  const effectiveSenderEmail = ((useClientOverride ? (senderEmail || serverConfig.senderEmail) : (serverConfig.senderEmail || senderEmail)) || 'kivora.angola@gmail.com').trim();
+  const rawEffectiveName = ((useClientOverride ? (senderName || serverConfig.senderName) : (serverConfig.senderName || senderName)) || 'Kivora Soft').trim();
+  const effectiveSenderName = rawEffectiveName === 'KIVORA SOFT' ? 'Kivora Soft' : rawEffectiveName;
+  const effectiveHost = ((useClientOverride ? (smtpHost || serverConfig.smtpHost) : (serverConfig.smtpHost || smtpHost)) || 'smtp.gmail.com').trim();
+  const effectivePort = Number((useClientOverride ? (smtpPort || serverConfig.smtpPort) : (serverConfig.smtpPort || smtpPort)) || 465);
+  const effectiveUser = ((useClientOverride ? (smtpUser || serverConfig.smtpUser) : (serverConfig.smtpUser || smtpUser)) || effectiveSenderEmail).trim();
 
   // Proteção Anti-SSRF: Bloqueio estrito de IPs privados/locais e metadados de nuvem
   const blockedHostRegex = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|0\.|::1|fd|fe80)/i;
@@ -270,6 +346,7 @@ export default async function handler(req: any, res: any) {
     if (effectiveProvider === 'gmail' || effectiveProvider === 'smtp') {
       const isSecure = effectivePort === 465;
       const cleanPass = effectiveKey.replace(/\s+/g, '');
+      const isGmailSmtp = effectiveHost.toLowerCase().includes('gmail.com') || effectiveUser.toLowerCase().endsWith('@gmail.com');
 
       // Em ambiente serverless (Vercel/Lambda), pool: false previne sockets mortos/congelados
       const transporter = nodemailer.createTransport({
@@ -282,42 +359,40 @@ export default async function handler(req: any, res: any) {
           pass: cleanPass,
         },
         tls: {
-          rejectUnauthorized: false
+          rejectUnauthorized: isGmailSmtp ? true : false
         }
       } as any);
 
       const isBulk = Boolean(body.isBulk || body.isNewsletter);
       const senderDomain = effectiveUser.includes('@') ? effectiveUser.split('@')[1].toLowerCase().trim() : 'visualsoftware.dev';
-      const msgIdDomain = senderDomain === 'gmail.com' ? 'mail.gmail.com' : senderDomain;
 
-      const cleanHeaders: Record<string, string> = {
-        'X-Entity-Ref-ID': `kvra-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        'X-Auto-Response-Suppress': 'All',
-        'Priority': 'normal',
-        'Importance': 'normal',
-      };
-
+      // Cabeçalhos mínimos e naturais: evita triggers de spam (FORGED_MUA_GMAIL, X-Entity-Ref-ID, Priority artificial)
+      const cleanHeaders: Record<string, string> = {};
       if (isBulk) {
-        cleanHeaders['List-Unsubscribe'] = '<mailto:kivora.angola@gmail.com?subject=unsubscribe>';
+        cleanHeaders['List-Unsubscribe'] = `<mailto:${effectiveUser}?subject=unsubscribe>`;
         cleanHeaders['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
         cleanHeaders['Precedence'] = 'bulk';
       }
 
+      const explicitReplyTo = (typeof body.replyTo === 'string' && body.replyTo.includes('@')) ? body.replyTo.trim() : '';
+      const useReplyTo = explicitReplyTo && explicitReplyTo.toLowerCase() !== effectiveUser.toLowerCase() ? explicitReplyTo : undefined;
+
       const sendSingle = async (recipientEmail: string) => {
         const mailOptions: any = {
-          from: typeof from === 'string' && from.includes('@') && from.includes(effectiveUser) ? from : `"${effectiveSenderName}" <${effectiveUser}>`,
-          to: recipientEmail,
+          from: `"${effectiveSenderName}" <${effectiveUser}>`,
+          to: recipientEmail.trim(),
           subject: cleanSubject,
           html,
           text: plainText,
-          replyTo: (typeof body.replyTo === 'string' && body.replyTo.includes('@')) ? body.replyTo : 'kivora.angola@gmail.com',
-          messageId: `<${Date.now()}.${crypto.randomBytes(8).toString('hex')}@${msgIdDomain}>`,
           date: new Date(),
           envelope: {
             from: effectiveUser,
-            to: recipientEmail,
+            to: recipientEmail.trim(),
           },
-          headers: cleanHeaders,
+          ...(useReplyTo ? { replyTo: useReplyTo } : {}),
+          // Para Gmail SMTP oficial, omite messageId customizado para que o Google assine o seu Message-ID autêntico via DKIM
+          ...(!isGmailSmtp ? { messageId: `<${Date.now()}.${crypto.randomBytes(8).toString('hex')}@${senderDomain}>` } : {}),
+          ...(Object.keys(cleanHeaders).length > 0 ? { headers: cleanHeaders } : {}),
         };
 
         return transporter.sendMail(mailOptions);
@@ -327,13 +402,24 @@ export default async function handler(req: any, res: any) {
         const info = await sendSingle(recipients[0]);
         return res.status(200).json({ success: true, messageId: info.messageId || `gmail-${Date.now()}` });
       } else {
-        const results = await Promise.allSettled(recipients.map(sendSingle));
-        const successCount = results.filter((r) => r.status === 'fulfilled').length;
-        if (successCount === 0) {
-          const firstErr: any = results.find((r) => r.status === 'rejected');
-          throw firstErr?.reason || new Error('Falha no envio de e-mails para todos os destinatários.');
+        // Envio sequencial cadenciado (anti-throttling / anti-spam no Gmail SMTP)
+        let successCount = 0;
+        let firstError: any = null;
+        for (let i = 0; i < recipients.length; i++) {
+          try {
+            await sendSingle(recipients[i]);
+            successCount++;
+          } catch (err) {
+            if (!firstError) firstError = err;
+          }
+          if (i < recipients.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
         }
-        return res.status(200).json({ success: true, count: successCount });
+        if (successCount === 0) {
+          throw firstError || new Error('Falha no envio de e-mails para todos os destinatários.');
+        }
+        return res.status(200).json({ success: true, count: successCount, total: recipients.length });
       }
     }
 

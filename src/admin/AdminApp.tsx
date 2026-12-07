@@ -19,9 +19,10 @@ import { AdminFirebaseMonitor } from './AdminFirebaseMonitor';
 import { AdminSection } from './types';
 import { Empresa } from './types';
 import { KivoraLogo } from '../components/KivoraLogo';
-import { Lock, Menu, ArrowRight, Loader2, UserCheck, Eye, EyeOff } from 'lucide-react';
+import { Lock, Menu, ArrowRight, Loader2, UserCheck, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 
 import { getStoredSession, loginUser, logoutUser, KivoraUserSession } from './services/authService';
+import { useFirebaseAuth } from './hooks/useFirebase';
 
 // ======================================================
 // LOGIN SCREEN
@@ -223,6 +224,7 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onExitAdmin }) => {
   const [activeSection, setActiveSection] = useState<AdminSection>('dashboard');
   const [selectedEmpresa, setSelectedEmpresa] = useState<Empresa | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const { currentUser: firebaseUser, authLoading: firebaseAuthLoading } = useFirebaseAuth();
 
   // Hook de Rolagem de Touchpad / 2 Dedos
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -385,6 +387,24 @@ export const AdminApp: React.FC<AdminAppProps> = ({ onExitAdmin }) => {
             Certificado AGT FE/387/AGT/2026
           </span>
         </header>
+
+        {/* Aviso se a sessão Firebase Auth expirou enquanto a cache local permanece ativa */}
+        {!firebaseAuthLoading && !firebaseUser && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                <strong>Sessão Firebase desconectada:</strong> algumas gravações ou eliminações podem ser bloqueadas pelas regras de segurança até autenticar novamente.
+              </span>
+            </div>
+            <button
+              onClick={handleLogout}
+              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer transition-colors"
+            >
+              Reconectar Sessão
+            </button>
+          </div>
+        )}
 
         {/* Section Main Scroll Container */}
         <main

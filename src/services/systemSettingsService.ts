@@ -1,6 +1,7 @@
 import { db } from '../lib/firebase';
 import { doc, setDoc, onSnapshot, collection } from 'firebase/firestore';
 import { KIVORA_INFO } from '../data/kivoraData';
+import { cleanFirestoreData } from '../lib/firestoreUtils';
 
 export interface PartnerBrandLogo {
   id: string;
@@ -641,11 +642,21 @@ export async function saveSystemSettings(settings: Partial<SystemCompanySettings
     merged.whatsappUrl = `https://wa.me/${merged.phoneRaw}`;
   }
 
-  localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(merged));
+  const sanitizedMerged = cleanFirestoreData(merged);
+
+  // Proteção contra o limite máximo de 1 MB do Firestore por documento
+  const approxBytes = new Blob([JSON.stringify(sanitizedMerged)]).size;
+  if (approxBytes > 950_000) {
+    throw new Error(
+      `O tamanho total das configurações (${Math.round(approxBytes / 1024)} KB) excede o limite de 950 KB do Firebase Firestore. Utilize links diretos (URL) ou ficheiros mais leves para documentos e logótipos.`
+    );
+  }
+
+  localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(sanitizedMerged));
 
   try {
     const docRef = doc(db, 'system_settings', 'company_info');
-    await setDoc(docRef, merged, { merge: true });
+    await setDoc(docRef, sanitizedMerged, { merge: true });
 
     // Sincroniza em tempo real as 2 coordenadas bancárias com a política oficial de parceiros
     if (

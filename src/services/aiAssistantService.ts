@@ -7,6 +7,7 @@
 
 import { doc, setDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { cleanFirestoreData } from '../lib/firestoreUtils';
 
 export type AIAssistantProvider =
   | 'gemini'
@@ -172,7 +173,7 @@ export async function saveAIAssistantConfig(
     ...config,
     updated_at: Date.now(),
   };
-  await setDoc(docRef, payload, { merge: true });
+  await setDoc(docRef, cleanFirestoreData(payload), { merge: true });
   cachedAIConfig = payload;
 }
 

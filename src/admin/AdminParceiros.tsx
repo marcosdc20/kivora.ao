@@ -81,6 +81,7 @@ export interface PartnerApplicationItem {
   payment_proof_type?: string;
   fee_amount_aoa?: number;
   partner_code?: string;
+  partner_code_suggested?: string;
   temp_password?: string;
   mustChangePassword?: boolean;
 }
@@ -151,16 +152,25 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
         }, { merge: true }).catch(() => {});
       }
 
-      // Sincronizar na coleção users se existir
+      // Sincronizar na coleção users apenas se o documento já existir (evita criar docs fantasma)
       const uId = (targetPartnerForRecharge.code || targetDocId).toLowerCase().replace(/[^a-z0-9]/g, '_');
-      await setDoc(doc(db, 'users', uId), {
-        wallet_balance_aoa: newBalance,
-        updatedAt: Date.now(),
-      }, { merge: true }).catch(() => {});
+      const existingUserSnap = await getDoc(doc(db, 'users', uId)).catch(() => null);
+      if (existingUserSnap?.exists()) {
+        await setDoc(doc(db, 'users', uId), {
+          wallet_balance_aoa: newBalance,
+          updatedAt: Date.now(),
+        }, { merge: true }).catch(() => {});
+      }
 
-      // Registo de auditoria
+      // Registo de auditoria compatível com AdminAuditoria
+      const topUpNow = Date.now();
       await setDoc(doc(collection(db, 'audit_logs')), {
+        action: 'Recarga de Carteira de Parceiro',
         event: 'PARTNER_WALLET_TOPUP',
+        category: 'finance',
+        target: `${targetPartnerForRecharge.name} (${targetPartnerForRecharge.code})`,
+        actor_email: 'admin@kivora.ao',
+        details: `${fmt(customRechargeAmount)} Kz creditados (Saldo: ${fmt(current)} Kz → ${fmt(newBalance)} Kz). Ref: ${rechargeNote || 'Recarga direta pelo Administrador'}`,
         partner_id: targetPartnerForRecharge.id,
         partner_code: targetPartnerForRecharge.code,
         partner_name: targetPartnerForRecharge.name,
@@ -168,7 +178,8 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
         previous_balance_aoa: current,
         new_balance_aoa: newBalance,
         reference: rechargeNote || 'Recarga direta pelo Administrador',
-        created_at: Date.now(),
+        timestamp: topUpNow,
+        created_at: topUpNow,
       }).catch(() => {});
 
       // Atualizar estado em memória
@@ -319,6 +330,7 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
             payment_proof_type: d.payment_proof_type || d.comprovativo_tipo || '',
             fee_amount_aoa: d.fee_amount_aoa || 25000,
             partner_code: d.partner_code || '',
+            partner_code_suggested: d.partner_code_suggested || '',
             temp_password: d.temp_password || '',
             mustChangePassword: d.mustChangePassword,
           });
@@ -461,12 +473,14 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
         rawStatus === 'approved' || rawStatus === 'homologado' || rawStatus === 'aprovada' ? 'approved' :
         rawStatus === 'rejected' || rawStatus === 'rejeitado' ? 'rejected' : 'pending';
 
-      const pCode = (app.protocol || `KVRA-PAR-${Math.floor(100 + Math.random() * 900)}`).trim();
+      const deterministicSuffix = String(app.id || '000').replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase() || '001';
+      const pCode = (app.partner_code_suggested || app.protocol || `KVRA-PAR-${deterministicSuffix}`).trim();
 
       const item = {
         id: app.id,
         appId: app.id,
         code: pCode,
+        partner_code_suggested: app.partner_code_suggested,
         name: app.empresa_nome || app.empresa || app.nome || 'Candidato a Parceiro',
         responsible: app.nome,
         email: app.email,
@@ -600,7 +614,7 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
         debt_aoa: 0, total_paid_aoa: 0, total_sales: 0,
         credit_issuance_mode: 'auto_instant',
         status: 'active', createdAt: Date.now(),
-        password: pwd,
+        tempPassword: pwd,
         mustChangePassword: true,
       }, { merge: true });
       await createOrApprovePartnerAccount({
@@ -647,7 +661,7 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
         tier: 'bronze',
         code: pCode,
         protocol: cand.protocol || '',
-        password: pwd,
+        tempPassword: pwd,
         mustChangePassword: true,
         credit_slots_limit: initialSlots,
         credit_limit_aoa: 250000,
@@ -1224,7 +1238,7 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
                                       open: true,
                                       partnerName: p.name,
                                       email: p.email,
-                                      password: isTemp ? (partnerPass || 'kivora7795') : '••••••••••••',
+                                      password: isTemp ? (partnerPass || '(Redefinir para gerar nova)') : '••••••••••••',
                                       partnerCode: p.code,
                                       phone: p.phone,
                                       isTemporary: isTemp,
@@ -2292,7 +2306,7 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
                         open: true,
                         partnerName: selectedPartner.name,
                         email: selectedPartner.email,
-                        password: isTemp ? (partnerPass || 'kivora7795') : '••••••••••••',
+                        password: isTemp ? (partnerPass || '(Redefinir para gerar nova)') : '••••••••••••',
                         partnerCode: selectedPartner.code,
                         phone: selectedPartner.phone,
                         isTemporary: isTemp,
@@ -2427,11 +2441,20 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
                           await setDoc(doc(db, 'partners', selectedPartner.code), { wallet_balance_aoa: newBal, updated_at: Date.now() }, { merge: true }).catch(() => {});
                         }
                         const uId = (selectedPartner.code || targetDocId).toLowerCase().replace(/[^a-z0-9]/g, '_');
-                        await setDoc(doc(db, 'users', uId), { wallet_balance_aoa: newBal, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+                        const existingUserSnap = await getDoc(doc(db, 'users', uId)).catch(() => null);
+                        if (existingUserSnap?.exists()) {
+                          await setDoc(doc(db, 'users', uId), { wallet_balance_aoa: newBal, updatedAt: Date.now() }, { merge: true }).catch(() => {});
+                        }
                         
-                        // Registo de auditoria
+                        // Registo de auditoria compatível com AdminAuditoria
+                        const detailTopUpNow = Date.now();
                         await setDoc(doc(collection(db, 'audit_logs')), {
+                          action: 'Recarga de Carteira de Parceiro',
                           event: 'PARTNER_WALLET_TOPUP',
+                          category: 'finance',
+                          target: `${selectedPartner.name} (${selectedPartner.code})`,
+                          actor_email: 'admin@kivora.ao',
+                          details: `${fmt(topUpAmount)} Kz creditados (Saldo: ${fmt(cur)} Kz → ${fmt(newBal)} Kz). Ref: Recarga direta via Detalhes do Parceiro`,
                           partner_id: targetDocId,
                           partner_code: selectedPartner.code,
                           partner_name: selectedPartner.name,
@@ -2439,7 +2462,8 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
                           previous_balance_aoa: cur,
                           new_balance_aoa: newBal,
                           reference: 'Recarga direta via Detalhes do Parceiro',
-                          created_at: Date.now(),
+                          timestamp: detailTopUpNow,
+                          created_at: detailTopUpNow,
                         }).catch(() => {});
 
                         setPartners(prev => prev.map(p => (p.id === targetDocId || p.code === selectedPartner.code) ? { ...p, wallet_balance_aoa: newBal } : p));
@@ -2708,14 +2732,12 @@ export const AdminParceiros: React.FC<AdminParceirosProps> = ({ initialTab = 'to
                     const targetPartner = partners.find(p => p.code === credentialsModal.partnerCode || p.id === credentialsModal.partnerCode);
                     const targetDocId = targetPartner?.id || credentialsModal.partnerCode;
                     await setDoc(doc(db, 'partners', targetDocId), {
-                      password: newPass,
                       tempPassword: newPass,
                       mustChangePassword: true,
                       updated_at: Date.now(),
                     }, { merge: true }).catch(() => {});
                     if (credentialsModal.partnerCode && credentialsModal.partnerCode !== targetDocId) {
                       await setDoc(doc(db, 'partners', credentialsModal.partnerCode), {
-                        password: newPass,
                         tempPassword: newPass,
                         mustChangePassword: true,
                         updated_at: Date.now(),

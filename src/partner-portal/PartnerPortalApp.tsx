@@ -41,7 +41,7 @@ import {
 import {
   createLicenseRequest, subscribePartnerLicenseRequests, LicenseRequest
 } from '../admin/services/licenseRequestService';
-import { issueInstantPartnerLicense } from './services/partnerCreditService';
+import { issueInstantPartnerLicense, expandPartnerLicenseSeats } from './services/partnerCreditService';
 import {
   SupportTicket, createSupportTicket, sendTicketMessage,
   updateTicketStatus, subscribePartnerTickets
@@ -79,7 +79,7 @@ type PartnerSection =
 const fmt = (n: number) => n.toLocaleString('pt-AO');
 
 export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) => {
-  const session: KivoraUserSession | null = getStoredSession();
+  const [session] = useState<KivoraUserSession | null>(() => getStoredSession());
   const { companies, addCompany } = useCompanies();
   const [myPartnerLicenses, setMyPartnerLicenses] = useState<KivoraLicense[]>([]);
   // Licenças de solicitações aprovadas pelo administrador
@@ -182,8 +182,8 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
     return () => unsubs.forEach((u) => u());
   }, [session?.email, session?.partnerCode]);
 
-  // Identificadores resilientes do parceiro (Código, Email, ID, Aliases descobertos e variações de caixa)
-  const partnerIdentifiers = React.useMemo(() => {
+  // Identificadores resilientes do parceiro (estabilizados por chave primitiva para evitar re-subscrição em loop no Firestore)
+  const rawPartnerIdsKey = React.useMemo(() => {
     const ids = new Set<string>();
     if (session?.partnerCode) ids.add(session.partnerCode.trim());
     if (session?.email) ids.add(session.email.trim());
@@ -204,8 +204,22 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
         result.push(id.toUpperCase());
       }
     });
-    return Array.from(new Set(result)).filter(Boolean);
-  }, [session, partnerAccount, partnerCode, partnerDiscoveredCodes]);
+    return Array.from(new Set(result)).filter(Boolean).sort().join('|');
+  }, [
+    session?.partnerCode,
+    session?.email,
+    session?.id,
+    partnerAccount?.code,
+    partnerAccount?.id,
+    partnerAccount?.email,
+    partnerCode,
+    partnerDiscoveredCodes,
+  ]);
+
+  const partnerIdentifiers = React.useMemo(
+    () => (rawPartnerIdsKey ? rawPartnerIdsKey.split('|') : []),
+    [rawPartnerIdsKey]
+  );
   const [showOfficialCertificatesModal, setShowOfficialCertificatesModal] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -242,6 +256,7 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
   const [priceAoa, setPriceAoa] = useState(250000);
   const [extraSeats, setExtraSeats] = useState(0);
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
+  const [generatedTempPassword, setGeneratedTempPassword] = useState<string | null>(null);
   const [generatedIsProvisional, setGeneratedIsProvisional] = useState(false);
   const [submittedRequest, setSubmittedRequest] = useState<LicenseRequest | null>(null);
   const [myLicenseRequests, setMyLicenseRequests] = useState<LicenseRequest[]>([]);
@@ -345,6 +360,10 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
   const [clientTickets, setClientTickets] = useState<SupportTicket[]>([]);
   const [adminTickets, setAdminTickets] = useState<SupportTicket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
+  const selectedTicketIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedTicketIdRef.current = selectedTicket?.id || null;
+  }, [selectedTicket?.id]);
   const [chatReply, setChatReply] = useState('');
   const [showAdminTicketModal, setShowAdminTicketModal] = useState(false);
   const [adminTicketSubject, setAdminTicketSubject] = useState('');
@@ -365,14 +384,6 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
     return () => unsub();
   }, []);
 
-  // Subscrição em Tempo Real às Políticas Globais de Licenciamento
-  useEffect(() => {
-    const unsub = subscribePartnerPolicy((p) => {
-      setPolicy(p);
-    });
-    return () => unsub();
-  }, []);
-
   // Subscrição em Tempo Real à Conta do Parceiro (Wallet & Limite)
   useEffect(() => {
     if (!partnerCode && !session?.email && partnerIdentifiers.length === 0) return;
@@ -387,12 +398,13 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
   }, [partnerCode, session?.email, partnerIdentifiers]);
 
   // Subscrição em Tempo Real à Conta de Minutos de Vídeo do Parceiro
+  const partnerAccountNif = (partnerAccount as any)?.nif || '';
   useEffect(() => {
     if (!partnerCode) return;
-    getOrCreateVideoSupportAccount(partnerCode, partnerName, 'parceiro', session?.email || '', (partnerAccount as any)?.nif || '').then(acc => setVideoAccount(acc));
+    getOrCreateVideoSupportAccount(partnerCode, partnerName, 'parceiro', session?.email || '', partnerAccountNif).then(acc => setVideoAccount(acc));
     const unsub = subscribeVideoSupportAccount(partnerCode, (acc) => setVideoAccount(acc));
     return () => unsub();
-  }, [partnerCode, partnerName, session?.email, partnerAccount]);
+  }, [partnerCode, partnerName, session?.email, partnerAccountNif]);
 
   // Subscrição em Tempo Real às Dívidas deste Parceiro (Multi-identificador resiliente)
   useEffect(() => {
@@ -412,14 +424,15 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
     const unsub = subscribePartnerTickets(ids, session?.email || '', ({ clientTickets: cTks, adminTickets: aTks }) => {
       setClientTickets(cTks);
       setAdminTickets(aTks);
-      if (selectedTicket) {
+      const activeId = selectedTicketIdRef.current;
+      if (activeId) {
         const all = [...cTks, ...aTks];
-        const updated = all.find((t) => t.id === selectedTicket.id);
+        const updated = all.find((t) => t.id === activeId);
         if (updated) setSelectedTicket(updated);
       }
     });
     return () => unsub();
-  }, [partnerCode, session?.email, partnerIdentifiers, selectedTicket]);
+  }, [partnerCode, session?.email, partnerIdentifiers]);
 
   // Subscrição em Tempo Real às Licenças deste Parceiro (Multi-identificador resiliente)
   useEffect(() => {
@@ -846,6 +859,7 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
 
         if (instantRes.success && instantRes.licenseId) {
           setGeneratedKey(instantRes.licenseId);
+          setGeneratedTempPassword(instantRes.tempPassword || null);
           setGeneratedIsProvisional(false);
           setPartnerAccount((prev) => prev ? {
             ...prev,
@@ -885,6 +899,7 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
 
         if (instantRes.success && instantRes.licenseId) {
           setGeneratedKey(instantRes.licenseId);
+          setGeneratedTempPassword(instantRes.tempPassword || null);
           setGeneratedIsProvisional(instantRes.isProvisional ?? isHighRiskPlan);
           showToast('Licença emitida instantaneamente a Crédito!');
           setSubmitting(false);
@@ -964,11 +979,29 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
       let paymentMethod: 'wallet' | 'credit' = 'credit';
 
       if (walletBalance >= expansionCost) {
-        const deducted = await deductPartnerWallet(partnerCode, expansionCost);
-        if (deducted) {
-          isPaid = true;
-          paymentMethod = 'wallet';
+        // Débito em carteira exige validação e execução no endpoint serverless seguro (regras bloqueiam mutação client-side de wallet_balance_aoa)
+        const expandRes = await expandPartnerLicenseSeats({
+          partnerCode: displayPartnerCode,
+          partnerDocId: partnerAccount?.id || displayPartnerCode,
+          licenseId: addSeatsModalLic.id,
+          seatsToAdd,
+          costAoa: expansionCost,
+          priceAoa: expansionClientPrice,
+          paymentMethod: 'wallet',
+          companyName: addSeatsModalLic.company_name,
+          planType: addSeatsModalLic.plan_type,
+        });
+        if (!expandRes.success) {
+          throw new Error(expandRes.error || 'Não foi possível debitar a carteira para expandir postos.');
         }
+        setPartnerAccount((prev) => prev ? {
+          ...prev,
+          wallet_balance_aoa: Math.max(0, (prev.wallet_balance_aoa || 0) - expansionCost),
+        } : prev);
+        showToast(`+${seatsToAdd} terminal(ais) adicionado(s) via Carteira à licença de ${addSeatsModalLic.company_name}!`);
+        setAddSeatsModalLic(null);
+        setSeatsToAdd(1);
+        return;
       } else if (availableCreditSlots > 0 && !isOverdue) {
         isPaid = false;
         paymentMethod = 'credit';
@@ -990,13 +1023,13 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
         return;
       }
 
-      // 1. Atualizar licença no Firebase
+      // 1. Atualizar licença no Firebase (crédito)
       await updateLicenseSeats(addSeatsModalLic.id, newTotalExtraSeats);
 
-      // 2. Registar débito/transação no extrato do parceiro
+      // 2. Registar débito/transação com ID único no extrato do parceiro (sem sobrescrever o débito original da licença)
       await recordPartnerDebt({
-        partner_id: partnerCode,
-        partner_name: partnerName,
+        partner_id: partnerAccount?.id || displayPartnerCode,
+        partner_name: displayPartnerName,
         license_id: addSeatsModalLic.id,
         company_name: `${addSeatsModalLic.company_name} (+${seatsToAdd} Postos LAN)`,
         plan_type: addSeatsModalLic.plan_type,
@@ -1006,7 +1039,7 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
         paid: isPaid,
         paid_at: isPaid ? Date.now() : null,
         payment_method: paymentMethod,
-      });
+      }, { uniqueDocId: true });
 
       showToast(`+${seatsToAdd} terminal(ais) adicionado(s) com sucesso à licença de ${addSeatsModalLic.company_name}!`);
       setAddSeatsModalLic(null);
@@ -1054,7 +1087,7 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
   };
 
   const handleToggleLicenseStatus = async (lic: KivoraLicense) => {
-    const isSuspended = lic.status === 'revoked';
+    const isSuspended = lic.status === 'revoked' || lic.status === 'suspended';
 
     setActionLoading(lic.id);
     try {
@@ -1085,17 +1118,17 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
       await extendLicenseExpiry(lic.id, days);
 
       await recordPartnerDebt({
-        partner_id: partnerCode,
-        partner_name: partnerName,
+        partner_id: partnerAccount?.id || displayPartnerCode,
+        partner_name: displayPartnerName,
         license_id: lic.id,
-        company_name: lic.company_name,
+        company_name: `${lic.company_name} (Renovação +${days}d)`,
         plan_type: matchedPlan,
         cost_aoa: renewCost,
         client_price_aoa: Math.round(renewCost * 1.6),
         created_at: Date.now(),
         paid: false,
         paid_at: null,
-      });
+      }, { uniqueDocId: true });
 
       showToast(`Licença estendida por +${days} dias com sucesso!`);
       setRenewLicenseModal({ open: false, license: null, days: 30 });
@@ -2250,13 +2283,13 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
                                   onClick={() => handleToggleLicenseStatus(lic)}
                                   disabled={actionLoading === lic.id}
                                   className={`px-3 py-1.5 rounded-xl font-display font-semibold flex items-center gap-1.5 cursor-pointer border transition-all ${
-                                    lic.status === 'revoked'
+                                    lic.status === 'revoked' || lic.status === 'suspended'
                                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                                       : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
                                   }`}
                                 >
                                   <Ban className="w-3.5 h-3.5" />
-                                  <span>{lic.status === 'revoked' ? 'Reativar Licença' : 'Suspender Licença'}</span>
+                                  <span>{lic.status === 'revoked' || lic.status === 'suspended' ? 'Reativar Licença' : 'Suspender Licença'}</span>
                                 </button>
                               </div>
                             </div>
@@ -2690,8 +2723,14 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
                       A licença foi emitida e associada à sua carteira de revendedor.
                     </p>
                   </div>
-                  <div className="p-4 bg-slate-900/90 rounded-2xl border border-slate-800/80">
+                  <div className="p-4 bg-slate-900/90 rounded-2xl border border-slate-800/80 space-y-2">
                     <p className="font-mono-num text-2xl sm:text-3xl font-black text-emerald-400 tracking-wider select-all">{generatedKey}</p>
+                    {generatedTempPassword && (
+                      <div className="pt-2 border-t border-slate-800/80 flex items-center justify-center gap-2 text-xs text-slate-300">
+                        <span>Senha Provisória Portal Cliente:</span>
+                        <code className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono font-bold select-all">{generatedTempPassword}</code>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-center gap-2.5 flex-wrap">
@@ -2762,6 +2801,7 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
                     <button
                       onClick={() => {
                         setGeneratedKey(null);
+                        setGeneratedTempPassword(null);
                         setCompanyName('');
                         setNif('');
                         setClientEmail('');
@@ -2786,6 +2826,7 @@ export const PartnerPortalApp: React.FC<PartnerPortalAppProps> = ({ onLogout }) 
                     <button
                       onClick={() => {
                         setGeneratedKey(null);
+                        setGeneratedTempPassword(null);
                         setCompanyName('');
                         setNif('');
                         setClientEmail('');

@@ -93,7 +93,7 @@ export const AdminUtilizadores: React.FC = () => {
         role: 'admin',
         passwordHash,
         mustChangePassword: true,
-        status: 'ativo',
+        status: 'active',
         created_at: Date.now()
       }, { merge: true });
 
@@ -179,7 +179,7 @@ export const AdminUtilizadores: React.FC = () => {
                 </tr>
               ) : (
                 users.map((u) => {
-                  const badge = NIVEL_BADGES[u.nivel];
+                  const badge = NIVEL_BADGES[u.nivel] || NIVEL_BADGES.super_admin;
                   return (
                     <tr key={u.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="px-5 py-3.5">

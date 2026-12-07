@@ -7,8 +7,9 @@ import {
   Bell, Megaphone, Video, Youtube, Mail, Send, CheckCircle2, AlertTriangle,
   Bot, Sparkles, Eye, EyeOff, Key, Image as ImageIcon, Upload, FileText
 } from 'lucide-react';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { cleanFirestoreData } from '../lib/firestoreUtils';
 import { AdminTopbar } from './AdminComponents';
 import {
   SystemCompanySettings, DEFAULT_SETTINGS,
@@ -112,6 +113,35 @@ export const AdminConfiguracoes: React.FC = () => {
     return () => unsub();
   }, []);
 
+  // Sincronização em tempo real dos releases OTA do Firestore (/updates)
+  useEffect(() => {
+    try {
+      const unsub = onSnapshot(collection(db, 'updates'), (snap) => {
+        if (!snap.empty) {
+          const list: UpdateRelease[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              version: data.version || d.id,
+              channel: data.channel || 'stable',
+              releaseDate: data.releaseDate || new Date().toISOString().split('T')[0],
+              changelog: data.changelog || '',
+              downloadUrl: data.downloadUrl || '',
+              mandatory: Boolean(data.mandatory),
+              rolloutPercentage: Number(data.rolloutPercentage ?? 100),
+              status: data.status || 'published',
+            };
+          });
+          list.sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
+          setReleases(list);
+        }
+      });
+      return () => unsub();
+    } catch (e) {
+      console.warn('Erro ao subscrever releases OTA:', e);
+    }
+  }, []);
+
   // Master Reset / Purge State
   const [selectedPurgeTargets, setSelectedPurgeTargets] = useState<string[]>(PURGE_TARGETS.map(t => t.id));
   const [purgeConfirmationPhrase, setPurgeConfirmationPhrase] = useState('');
@@ -192,8 +222,8 @@ export const AdminConfiguracoes: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 8 * 1024 * 1024) {
-      notify.error('O ficheiro selecionado é demasiado grande (máximo 8 MB).');
+    if (file.size > 350 * 1024) {
+      notify.error('Ficheiro demasiado grande para armazenamento direto no Firestore (máximo 350 KB). Para PDFs maiores, hospede o ficheiro no Google Drive / GitHub e cole o link direto abaixo.');
       return;
     }
 
@@ -273,8 +303,8 @@ export const AdminConfiguracoes: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 8 * 1024 * 1024) {
-      notify.error('O certificado é demasiado grande (máximo 8 MB).');
+    if (file.size > 350 * 1024) {
+      notify.error('O certificado excede 350 KB para armazenamento direto em Base64 no Firestore. Comprima o ficheiro ou utilize um link direto (URL).');
       return;
     }
 
@@ -537,27 +567,35 @@ export const AdminConfiguracoes: React.FC = () => {
     }
   };
 
-  const handlePublishRelease = (e: React.FormEvent) => {
+  const handlePublishRelease = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newVersion || !newChangelog) return;
 
     const newRel: UpdateRelease = {
-      id: Date.now().toString(),
-      version: newVersion,
+      id: `rel_${Date.now()}`,
+      version: newVersion.trim(),
       channel: newChannel,
       releaseDate: new Date().toISOString().split('T')[0],
       changelog: newChangelog,
-      downloadUrl: `https://cdn.kivora.ao/releases/v${newVersion}/KIVORA_${newVersion.replace(/\./g, '_')}_setup.exe`,
+      downloadUrl: `https://cdn.kivora.ao/releases/v${newVersion.trim()}/KIVORA_${newVersion.trim().replace(/\./g, '_')}_setup.exe`,
       mandatory: newMandatory,
       rolloutPercentage: newRollout,
       status: newChannel === 'stable' ? 'published' : 'testing'
     };
 
-    setReleases([newRel, ...releases]);
-    setShowUpdateModal(false);
-    setNewVersion('');
-    setNewChangelog('');
-    notify.success(`Versão v${newVersion} publicada no canal ${newChannel.toUpperCase()}! Rollout para ${newRollout}% dos terminais.`);
+    try {
+      await setDoc(doc(db, 'updates', newRel.id), cleanFirestoreData({
+        ...newRel,
+        created_at: Date.now(),
+      }));
+      setReleases(prev => [newRel, ...prev.filter(r => r.id !== newRel.id)]);
+      setShowUpdateModal(false);
+      setNewVersion('');
+      setNewChangelog('');
+      notify.success(`Versão v${newRel.version} publicada e gravada no Firebase (canal ${newChannel.toUpperCase()})! Rollout para ${newRollout}% dos terminais.`);
+    } catch (err: any) {
+      notify.error('Erro ao publicar versão no Firebase: ' + (err?.message || err));
+    }
   };
 
   const handleRollback = async (rel: UpdateRelease) => {
@@ -568,8 +606,18 @@ export const AdminConfiguracoes: React.FC = () => {
       variant: 'danger',
     });
     if (confirmed) {
-      setReleases(releases.map(r => r.id === rel.id ? { ...r, status: 'rollback', rolloutPercentage: 0 } : r));
-      notify.warning(`Rollback acionado para a versão v${rel.version}!`);
+      try {
+        await setDoc(doc(db, 'updates', rel.id), cleanFirestoreData({
+          ...rel,
+          status: 'rollback',
+          rolloutPercentage: 0,
+          updated_at: Date.now(),
+        }), { merge: true });
+        setReleases(releases.map(r => r.id === rel.id ? { ...r, status: 'rollback', rolloutPercentage: 0 } : r));
+        notify.warning(`Rollback acionado e registado no Firebase para a versão v${rel.version}!`);
+      } catch (err: any) {
+        notify.error('Erro ao gravar rollback no Firebase: ' + (err?.message || err));
+      }
     }
   };
 

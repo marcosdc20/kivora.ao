@@ -327,7 +327,7 @@ export function subscribeToLicenses(
   );
 }
 
-/** Assina todas as licenças vinculadas a um parceiro específico (Multi-Chunk & Zero-Data-Loss) */
+/** Assina todas as licenças vinculadas a um parceiro específico (Multi-Chunk em partner_id e partner_code, sem flicker) */
 export function subscribePartnerLicenses(
   partnerIdentifiers: string | string[],
   onUpdate: (licenses: KivoraLicense[]) => void,
@@ -357,39 +357,53 @@ export function subscribePartnerLicenses(
     chunks.push(allIds.slice(i, i + chunkSize));
   }
 
-  const chunkLicensesMap = new Map<number, KivoraLicense[]>();
+  // Escuta tanto partner_id quanto partner_code para nunca perder licenças associadas por qualquer dos dois campos
+  const fields: Array<'partner_id' | 'partner_code'> = ['partner_id', 'partner_code'];
+  const totalStreams = chunks.length * fields.length;
+  const streamLicensesMap = new Map<string, KivoraLicense[]>();
+  const resolvedStreams = new Set<string>();
   const unsubs: Array<() => void> = [];
 
   const emit = () => {
     const unified = new Map<string, KivoraLicense>();
-    chunkLicensesMap.forEach((list) => {
+    streamLicensesMap.forEach((list) => {
       list.forEach((lic) => {
         unified.set(lic.id.toUpperCase(), lic);
       });
     });
+    // Evita emitir array vazio prematuro enquanto outros chunks ainda estão a carregar o primeiro snapshot
+    if (unified.size === 0 && resolvedStreams.size < totalStreams) {
+      return;
+    }
     const result = Array.from(unified.values());
     result.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
     onUpdate(result);
   };
 
   chunks.forEach((chunk, index) => {
-    const q = chunk.length === 1
-      ? query(collection(db, 'licenses'), where('partner_id', '==', chunk[0]))
-      : query(collection(db, 'licenses'), where('partner_id', 'in', chunk));
+    fields.forEach((field) => {
+      const streamKey = `${field}_${index}`;
+      const q = chunk.length === 1
+        ? query(collection(db, 'licenses'), where(field, '==', chunk[0]))
+        : query(collection(db, 'licenses'), where(field, 'in', chunk));
 
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => mapDocToKivoraLicense(d.id, d.data()));
-        chunkLicensesMap.set(index, list);
-        emit();
-      },
-      (error) => {
-        console.warn(`Erro no listener de licenças do parceiro (chunk ${index}):`, error);
-        if (onError) onError(error);
-      }
-    );
-    unsubs.push(unsub);
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const list = snap.docs.map((d) => mapDocToKivoraLicense(d.id, d.data()));
+          streamLicensesMap.set(streamKey, list);
+          resolvedStreams.add(streamKey);
+          emit();
+        },
+        (error) => {
+          console.warn(`Erro no listener de licenças do parceiro (${streamKey}):`, error);
+          resolvedStreams.add(streamKey);
+          emit();
+          if (onError) onError(error);
+        }
+      );
+      unsubs.push(unsub);
+    });
   });
 
   return () => {

@@ -31,15 +31,10 @@ const normalizeProvince = (text?: string): string => {
 export const AdminRelatorios: React.FC = () => {
   const [period, setPeriod] = useState<'mes' | 'trimestre' | 'ano'>('ano');
   const [selectedProvince, setSelectedProvince] = useState<string>('todas');
-  const [stats, setStats] = useState<RegionalStat[]>([]);
-  const [totalLicensesCount, setTotalLicensesCount] = useState(0);
-  const [totalRevenue, setTotalRevenue] = useState(0);
-  const [allLicenses, setAllLicenses] = useState<{ price_aoa: number; created_at: number; plan_type: string }[]>([]);
+  const [partnersByProvince, setPartnersByProvince] = useState<Record<string, number>>({});
+  const [allLicenses, setAllLicenses] = useState<{ price_aoa: number; created_at: number; plan_type: string; provincia: string }[]>([]);
 
   useEffect(() => {
-    let partnersByRegion: Record<string, number> = {};
-    PROVINCIAS_ANGOLA.forEach((p) => { partnersByRegion[p] = 0; });
-
     let unsubPart: (() => void) | null = null;
     try {
       unsubPart = onSnapshot(collection(db, 'partners'), (snapPart) => {
@@ -48,17 +43,11 @@ export const AdminRelatorios: React.FC = () => {
 
         snapPart.forEach((docSnap) => {
           const d = docSnap.data();
-          const prov = d.provincia || d.cidade || d.location || d.address || 'Luanda';
+          const prov = d.region || d.provincia || d.cidade || d.location || d.address || 'Luanda';
           const matchedKey = normalizeProvince(prov);
           counts[matchedKey] = (counts[matchedKey] || 0) + 1;
         });
-        partnersByRegion = counts;
-
-        // Atualizar stats existentes com os parceiros reais
-        setStats(prev => prev.map(s => ({
-          ...s,
-          parceiros: partnersByRegion[s.provincia] ?? 0
-        })));
+        setPartnersByProvince(counts);
       }, (err) => {
         console.warn('Erro em relatorios partners:', err);
       });
@@ -68,52 +57,26 @@ export const AdminRelatorios: React.FC = () => {
 
     try {
       const unsubLic = onSnapshot(collection(db, 'licenses'), (snapLic) => {
-        let licTotal = 0;
-        let sumAoa = 0;
-        const regionMap: Record<string, { empresas: number; receita: number; parceiros: number }> = {};
-        PROVINCIAS_ANGOLA.forEach((p) => {
-          regionMap[p] = { empresas: 0, receita: 0, parceiros: partnersByRegion[p] || 0 };
-        });
-
-        const rawLicenses: { price_aoa: number; created_at: number; plan_type: string }[] = [];
+        const rawLicenses: { price_aoa: number; created_at: number; plan_type: string; provincia: string }[] = [];
 
         snapLic.forEach((docSnap) => {
           const d = docSnap.data();
-          licTotal++;
           const planType = String(d.plan_type || 'annual').toLowerCase().trim();
           const defaultPrice = planType === 'monthly' ? 25000 : planType === 'lifetime' ? 1500000 : 250000;
           const price = d.price_aoa !== undefined && d.price_aoa !== null && !isNaN(Number(d.price_aoa))
             ? Number(d.price_aoa)
             : defaultPrice;
 
-          sumAoa += price;
-
+          const prov = d.region || d.provincia || 'Luanda';
           rawLicenses.push({
             price_aoa: price,
             created_at: Number(d.created_at) || Date.now(),
             plan_type: planType,
+            provincia: normalizeProvince(prov),
           });
-
-          const prov = (d.region || d.provincia || 'Luanda');
-          const matchedKey = normalizeProvince(prov);
-          regionMap[matchedKey].empresas += 1;
-          regionMap[matchedKey].receita += price;
         });
 
         setAllLicenses(rawLicenses);
-        setTotalLicensesCount(licTotal);
-        setTotalRevenue(sumAoa);
-
-        const list: RegionalStat[] = Object.entries(regionMap)
-          .map(([provincia, data]) => ({
-            provincia,
-            empresas: data.empresas,
-            receita: data.receita,
-            parceiros: partnersByRegion[provincia] ?? data.parceiros
-          }))
-          .sort((a, b) => b.receita - a.receita || b.empresas - a.empresas);
-
-        setStats(list);
       }, (err) => {
         console.warn('Erro em relatorios licenses:', err);
       });
@@ -127,6 +90,44 @@ export const AdminRelatorios: React.FC = () => {
       if (unsubPart) unsubPart();
     }
   }, []);
+
+  // Licenças filtradas pelo período selecionado (Este Mês / Trimestre / Ano)
+  const periodLicenses = useMemo(() => {
+    const now = Date.now();
+    const cutoff =
+      period === 'mes' ? now - 30 * 86_400_000 :
+      period === 'trimestre' ? now - 90 * 86_400_000 :
+      now - 365 * 86_400_000;
+    return allLicenses.filter((l) => l.created_at >= cutoff);
+  }, [allLicenses, period]);
+
+  const totalLicensesCount = periodLicenses.length;
+  const totalRevenue = useMemo(
+    () => periodLicenses.reduce((acc, l) => acc + l.price_aoa, 0),
+    [periodLicenses]
+  );
+
+  const stats: RegionalStat[] = useMemo(() => {
+    const regionMap: Record<string, { empresas: number; receita: number; parceiros: number }> = {};
+    PROVINCIAS_ANGOLA.forEach((p) => {
+      regionMap[p] = { empresas: 0, receita: 0, parceiros: partnersByProvince[p] || 0 };
+    });
+    periodLicenses.forEach((l) => {
+      if (!regionMap[l.provincia]) {
+        regionMap[l.provincia] = { empresas: 0, receita: 0, parceiros: partnersByProvince[l.provincia] || 0 };
+      }
+      regionMap[l.provincia].empresas += 1;
+      regionMap[l.provincia].receita += l.price_aoa;
+    });
+    return Object.entries(regionMap)
+      .map(([provincia, data]) => ({
+        provincia,
+        empresas: data.empresas,
+        receita: data.receita,
+        parceiros: partnersByProvince[provincia] ?? data.parceiros,
+      }))
+      .sort((a, b) => b.receita - a.receita || b.empresas - a.empresas);
+  }, [periodLicenses, partnersByProvince]);
 
   // ─── Gráfico de Receita Mensal (últimos 6 meses) calculado do Firestore ─────
   const CHART_RECEITA = useMemo(() => {
@@ -151,7 +152,7 @@ export const AdminRelatorios: React.FC = () => {
   // ─── Distribuição por Plano calculada do Firestore ───────────────────────
   const CHART_PLANOS = useMemo(() => {
     const counts: Record<string, number> = { monthly: 0, annual: 0, lifetime: 0 };
-    allLicenses.forEach((l) => {
+    periodLicenses.forEach((l) => {
       const k = l.plan_type in counts ? l.plan_type : 'annual';
       counts[k]++;
     });
@@ -160,7 +161,7 @@ export const AdminRelatorios: React.FC = () => {
       { name: 'Anual Corporativo', value: counts.annual, color: '#2563eb' },
       { name: 'Vitalício Ilimitado', value: counts.lifetime, color: '#0ea5e9' },
     ];
-  }, [allLicenses]);
+  }, [periodLicenses]);
 
   const filteredStats = selectedProvince === 'todas'
     ? stats
@@ -289,26 +290,28 @@ export const AdminRelatorios: React.FC = () => {
             </div>
 
             <div className="space-y-4">
-              {CHART_RECEITA.map((item) => {
-                const maxVal = 30000000;
-                const pct = Math.round((item.valor / maxVal) * 100);
-                return (
-                  <div key={item.mes} className="space-y-1.5">
-                    <div className="flex justify-between text-xs font-medium text-slate-700 font-display">
-                      <span>{item.mes} 2026</span>
-                      <span className="font-mono-num font-bold text-slate-950">
-                        {new Intl.NumberFormat('pt-AO').format(item.valor)} Kz
-                      </span>
+              {(() => {
+                const maxVal = Math.max(1, ...CHART_RECEITA.map((c) => c.valor));
+                return CHART_RECEITA.map((item) => {
+                  const pct = Math.min(100, Math.round((item.valor / maxVal) * 100));
+                  return (
+                    <div key={item.mes} className="space-y-1.5">
+                      <div className="flex justify-between text-xs font-medium text-slate-700 font-display">
+                        <span>{item.mes} 2026</span>
+                        <span className="font-mono-num font-bold text-slate-950">
+                          {new Intl.NumberFormat('pt-AO').format(item.valor)} Kz
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
+                        <div
+                          className="bg-brand-600 h-full rounded-full transition-all duration-500"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
-                      <div
-                        className="bg-brand-600 h-full rounded-full transition-all duration-500"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                });
+              })()}
             </div>
           </div>
 
@@ -320,7 +323,7 @@ export const AdminRelatorios: React.FC = () => {
             <div className="space-y-4">
               {CHART_PLANOS.map((p) => {
                 const total = CHART_PLANOS.reduce((a, b) => a + b.value, 0);
-                const pct = Math.round((p.value / total) * 100);
+                const pct = total > 0 ? Math.round((p.value / total) * 100) : 0;
                 return (
                   <div key={p.name} className="p-4 rounded-xl border border-slate-200/70 bg-slate-50/70 flex items-center justify-between">
                     <div className="flex items-center gap-3">
@@ -360,7 +363,7 @@ export const AdminRelatorios: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredStats.map((reg) => {
-                const pct = Math.round((reg.receita / totalReceitaRegional) * 100);
+                const pct = totalReceitaRegional > 0 ? Math.round((reg.receita / totalReceitaRegional) * 100) : 0;
                 return (
                   <tr key={reg.provincia} className="hover:bg-slate-50/70 transition-colors">
                     <td className="px-5 py-3.5 font-bold text-slate-900 flex items-center gap-2 font-display">

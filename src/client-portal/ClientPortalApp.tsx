@@ -43,7 +43,7 @@ type ClientSection = 'dashboard' | 'licenca' | 'downloads' | 'encomendas' | 'bac
 const fmt = (n: number) => n.toLocaleString('pt-AO');
 
 export const ClientPortalApp: React.FC<ClientPortalAppProps> = ({ onLogout }) => {
-  const session: KivoraUserSession | null = getStoredSession();
+  const [session] = useState<KivoraUserSession | null>(() => getStoredSession());
   const [matchedLicenses, setMatchedLicenses] = useState<KivoraLicense[]>([]);
 
   useEffect(() => {
@@ -90,6 +90,10 @@ export const ClientPortalApp: React.FC<ClientPortalAppProps> = ({ onLogout }) =>
   // Tickets do Cliente em Tempo Real via supportService
   const [myTickets, setMyTickets] = useState<SupportTicket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
+  const selectedTicketIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedTicketIdRef.current = selectedTicket?.id || null;
+  }, [selectedTicket?.id]);
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketCategory, setTicketCategory] = useState<'faturacao' | 'tecnico' | 'licenciamento' | 'multiloja'>('tecnico');
   const [ticketMessage, setTicketMessage] = useState('');
@@ -187,14 +191,15 @@ export const ClientPortalApp: React.FC<ClientPortalAppProps> = ({ onLogout }) =>
 
     const unsub = subscribeClientTickets(nifOrEmail, (tickets) => {
       setMyTickets(tickets);
-      if (selectedTicket) {
-        const updated = tickets.find((t) => t.id === selectedTicket.id);
+      const activeId = selectedTicketIdRef.current;
+      if (activeId) {
+        const updated = tickets.find((t) => t.id === activeId);
         if (updated) setSelectedTicket(updated);
       }
     });
 
     return () => unsub();
-  }, [clientLicense.nif, clientLicense.client_email, selectedTicket?.id]);
+  }, [clientLicense.nif, clientLicense.client_email]);
 
   // ─── SINCRONIZAÇÃO EM TEMPO REAL: ENCOMENDAS DA LOJA ────────────────────────
   const [clientOrders, setClientOrders] = useState<StoreOrder[]>([]);

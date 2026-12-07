@@ -133,7 +133,18 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
                   <p className="font-black text-slate-950">Kivora Soft Desktop — {getPlanLabel(license.plan_type)}</p>
                   <p className="text-slate-600">Modalidade: <strong>{license.plan_type === 'lifetime' ? 'Licença Vitalícia' : 'Subscrição Anual'}</strong></p>
                   <p className="text-slate-600">Forma de Pagamento: <strong className="text-slate-900">{paymentMethod}</strong></p>
-                  <p className="text-slate-600">Estado: <span className="font-bold text-emerald-700">● Regularizado / Ativo</span></p>
+                  <p className="text-slate-600">
+                    Estado:{' '}
+                    {license.status === 'active' ? (
+                      <span className="font-bold text-emerald-700">● Regularizado / Ativo</span>
+                    ) : license.status === 'suspended' ? (
+                      <span className="font-bold text-amber-700">● Pendente de Pagamento / Suspenso</span>
+                    ) : license.status === 'expired' ? (
+                      <span className="font-bold text-red-700">● Expirado</span>
+                    ) : (
+                      <span className="font-bold text-slate-600">● Revogado</span>
+                    )}
+                  </p>
                 </div>
               </div>
 

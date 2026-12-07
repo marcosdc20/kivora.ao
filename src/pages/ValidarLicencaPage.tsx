@@ -22,10 +22,15 @@ export const ValidarLicencaPage: React.FC<ValidarLicencaPageProps> = ({ onBackTo
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Lê chave da URL se fornecida via ?k= ou ?key=
+  // Lê chave da URL se fornecida via ?k= ou ?key= (tanto em window.location.search como no hash #validar-licenca?k=...)
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const keyParam = params.get('k') || params.get('key');
+    const searchParams = new URLSearchParams(window.location.search);
+    let keyParam = searchParams.get('k') || searchParams.get('key');
+    if (!keyParam && window.location.hash.includes('?')) {
+      const hashQuery = window.location.hash.slice(window.location.hash.indexOf('?'));
+      const hashParams = new URLSearchParams(hashQuery);
+      keyParam = hashParams.get('k') || hashParams.get('key');
+    }
     if (keyParam) {
       const clean = keyParam.trim().toUpperCase();
       setSearchKey(clean);

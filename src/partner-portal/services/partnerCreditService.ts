@@ -345,6 +345,7 @@ export async function issueInstantCreditLicense(
       licenseId: data.licenseId,
       expiresAt: data.expiresAt,
       isProvisional: data.isProvisional,
+      tempPassword: data.tempPassword,
     };
   } catch (err: any) {
     console.error('Erro ao conectar com API de emissão instantânea:', err);
@@ -352,5 +353,42 @@ export async function issueInstantCreditLicense(
       success: false,
       error: 'Não foi possível conectar ao servidor de emissão instantânea: ' + (err.message || 'Erro de rede'),
     };
+  }
+}
+
+/**
+ * Expande terminais LAN de uma licença existente usando o servidor seguro (obrigatório quando pago via Carteira)
+ */
+export async function expandPartnerLicenseSeats(params: {
+  partnerCode: string;
+  partnerDocId?: string;
+  licenseId: string;
+  seatsToAdd: number;
+  costAoa: number;
+  priceAoa: number;
+  paymentMethod: 'wallet' | 'credit';
+  companyName?: string;
+  planType?: PlanType;
+}): Promise<{ success: boolean; extraSeats?: number; error?: string }> {
+  try {
+    const session = getStoredSession();
+    const res = await fetch('/api/partner/issue-credit-license', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'add_seats',
+        ...params,
+        sessionToken: session?.token,
+        sessionEmail: session?.email,
+        sessionId: session?.id,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || `Erro ao expandir terminais (${res.status}).` };
+    }
+    return { success: true, extraSeats: data.extraSeats };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Erro de ligação ao servidor.' };
   }
 }

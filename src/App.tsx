@@ -290,11 +290,14 @@ const PAGE_SEO_METADATA: Record<PageId, { title: string; desc: string; path: str
 function getPageFromPathname(): PageId {
   const hash = window.location.hash.toLowerCase();
   if (hash === '#login' || hash.startsWith('#login?')) return 'login';
+  if (hash === '#admin' || hash.startsWith('#admin?')) return 'admin';
+  if (hash === '#area-cliente' || hash.startsWith('#area-cliente?')) return 'area-cliente';
+  if (hash === '#area-parceiro' || hash.startsWith('#area-parceiro?')) return 'area-parceiro';
   if (hash === '#download') return 'download';
   if (hash === '#precos' || hash === '#planos') return 'planos';
   if (hash === '#suporte') return 'suporte';
   if (hash === '#candidatura-parceiro') return 'candidatura-parceiro';
-  if (hash === '#validar-licenca' || hash === '#validar') return 'validar-licenca';
+  if (hash === '#validar-licenca' || hash.startsWith('#validar-licenca?') || hash === '#validar' || hash.startsWith('#validar?')) return 'validar-licenca';
   if (hash === '#certificacao-documentos' || hash === '#certificados' || hash === '#certificacao') return 'certificacao-documentos';
   if (hash === '#modulos' || hash === '#funcionalidades') return 'funcionalidades';
   if (hash === '#solucoes') return 'solucoes';

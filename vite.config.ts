@@ -44,7 +44,8 @@ function devEmailPlugin(): Plugin {
             const effectiveProvider = provider || 'gmail';
             const effectiveKey = (apiKey || smtpPass || envPass).trim();
             const effectiveSenderEmail = (senderEmail || envUser).trim();
-            const effectiveSenderName = (senderName || 'KIVORA SOFT').trim();
+            const rawSenderName = (senderName || 'Kivora Soft').trim();
+            const effectiveSenderName = rawSenderName === 'KIVORA SOFT' ? 'Kivora Soft' : rawSenderName;
             const effectiveHost = smtpHost || (effectiveProvider === 'gmail' ? 'smtp.gmail.com' : 'smtp.gmail.com');
             const effectivePort = Number(smtpPort) || 465;
             const effectiveUser = (smtpUser || effectiveSenderEmail || envUser).trim();
@@ -121,26 +122,23 @@ function devEmailPlugin(): Plugin {
               }
 
               const cleanSubject = String(subject).replace(/[\r\n]+/g, ' ').trim();
+              const isGmailSmtp = effectiveHost.toLowerCase().includes('gmail.com') || effectiveUser.toLowerCase().endsWith('@gmail.com');
               const senderDomain = effectiveUser.includes('@') ? effectiveUser.split('@')[1].toLowerCase().trim() : 'visualsoftware.dev';
-              const msgIdDomain = senderDomain === 'gmail.com' ? 'mail.gmail.com' : senderDomain;
+              const explicitReplyTo = (typeof body.replyTo === 'string' && body.replyTo.includes('@')) ? body.replyTo.trim() : '';
+              const useReplyTo = explicitReplyTo && explicitReplyTo.toLowerCase() !== effectiveUser.toLowerCase() ? explicitReplyTo : undefined;
 
               const mailOptions: any = {
-                from: typeof from === 'string' && from.includes('@') ? from : `"${effectiveSenderName}" <${effectiveUser}>`,
+                from: `"${effectiveSenderName}" <${effectiveUser}>`,
                 subject: cleanSubject,
                 html,
                 text: plainText,
-                replyTo: effectiveUser,
-                messageId: `<${Date.now()}.${Math.random().toString(36).substring(2, 10)}@${msgIdDomain}>`,
                 date: new Date(),
                 envelope: {
                   from: effectiveUser,
                   to: recipients.length === 1 ? recipients[0] : recipients,
                 },
-                headers: {
-                  'X-Auto-Response-Suppress': 'All',
-                  'Priority': 'normal',
-                  'Importance': 'normal',
-                }
+                ...(useReplyTo ? { replyTo: useReplyTo } : {}),
+                ...(!isGmailSmtp ? { messageId: `<${Date.now()}.${Math.random().toString(36).substring(2, 10)}@${senderDomain}>` } : {}),
               };
 
               if (recipients.length === 1) {

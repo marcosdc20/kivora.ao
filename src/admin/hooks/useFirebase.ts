@@ -70,6 +70,8 @@ export function useCompanies() {
           email: docData.email || '',
           phone: docData.phone || '',
           address: docData.address || '',
+          partner_id: docData.partner_id || docData.partner_code || undefined,
+          logo_url: docData.logo_url || undefined,
           status: docData.status || 'active',
           createdAt: parseTimestamp(docData.createdAt, docData.created_at, docData._created_at_ts),
         } as Company;
@@ -93,6 +95,7 @@ export function useCompanies() {
     let unsubscribeSnapshot = () => {};
 
     const unsubscribeAuth = onAuthStateChanged(auth, () => {
+      unsubscribeSnapshot();
       setLoading(true);
       try {
         unsubscribeSnapshot = onSnapshot(
@@ -107,6 +110,8 @@ export function useCompanies() {
                 email: docData.email || '',
                 phone: docData.phone || '',
                 address: docData.address || '',
+                partner_id: docData.partner_id || docData.partner_code || undefined,
+                logo_url: docData.logo_url || undefined,
                 status: docData.status || 'active',
                 createdAt: parseTimestamp(docData.createdAt, docData.created_at, docData._created_at_ts),
               } as Company;
@@ -211,13 +216,17 @@ export function useLicenses() {
           plan_type: docData.plan_type || 'monthly',
           status: docData.status || 'active',
           hardware_id: docData.hardware_id ?? null,
+          hostname: docData.hostname ?? null,
           created_at: created,
           expires_at: expires,
-          price_aoa: docData.price_aoa ?? 2500,
+          price_aoa: docData.price_aoa ?? 0,
           notes: docData.notes ?? '',
+          partner_id: docData.partner_id || docData.partner_code || undefined,
           activated_at: activated,
           extra_seats: docData.extra_seats ?? 0,
-          max_users: docData.max_users ?? 1,
+          max_users: docData.max_users ?? (1 + (docData.extra_seats ?? 0)),
+          is_provisional: Boolean(docData.is_provisional),
+          provisional_target_plan: docData.provisional_target_plan,
         } as KivoraLicense;
       });
 
@@ -242,6 +251,7 @@ export function useLicenses() {
     let unsubscribeSnapshot = () => {};
 
     const unsubscribeAuth = onAuthStateChanged(auth, () => {
+      unsubscribeSnapshot();
       setLoading(true);
       try {
         const q = query(collection(db, 'licenses'), orderBy('created_at', 'desc'));
@@ -262,13 +272,17 @@ export function useLicenses() {
                 plan_type: docData.plan_type || 'monthly',
                 status: docData.status || 'active',
                 hardware_id: docData.hardware_id ?? null,
+                hostname: docData.hostname ?? null,
                 created_at: created,
                 expires_at: expires,
-                price_aoa: docData.price_aoa ?? 2500,
+                price_aoa: docData.price_aoa ?? 0,
                 notes: docData.notes ?? '',
+                partner_id: docData.partner_id || docData.partner_code || undefined,
                 activated_at: activated,
                 extra_seats: docData.extra_seats ?? 0,
-                max_users: docData.max_users ?? 1,
+                max_users: docData.max_users ?? (1 + (docData.extra_seats ?? 0)),
+                is_provisional: Boolean(docData.is_provisional),
+                provisional_target_plan: docData.provisional_target_plan,
               } as KivoraLicense;
             });
 
